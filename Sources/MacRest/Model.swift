@@ -88,7 +88,9 @@ final class AppModel {
                 let nap = Task<Void, Never> { _ = try? await Task.sleep(for: interval) }
                 sleeper = nap
                 await nap.value
-                await refreshActivity()
+                // A first config read that failed (engine still starting)
+                // leaves the panes empty: keep trying it.
+                if config == nil { await reload() } else { await refreshActivity() }
             }
         }
     }
@@ -99,7 +101,7 @@ final class AppModel {
     func reload() async {
         do {
             let config = try await BackrestClient.getConfig()
-            adopt(config, keepingEdits: isDirty)
+            adopt(config, rebasingOn: isDirty ? savedSettings : nil)
             loadError = nil
         } catch {
             loadError = error.localizedDescription
@@ -135,6 +137,13 @@ final class AppModel {
                 measureFailedAt = nil
             }
             overview = Overview.make(flows: flows, scheduled: scheduled, now: now, unlockedAt: unlockedAt)
+            // A backup or cleanup finished since the list was read: the
+            // timeline and the search scope follow, once the whole flow
+            // (backup, then its cleanup) is done and someone can see it.
+            oplogStamp = Activity.backupListStamp(ops)
+            if snapshotsRead, !snapshotsLoading, windowVisible, !runningAnything, oplogStamp != snapshotsStamp {
+                Task { await loadSnapshots(force: true) }
+            }
             sent.settle(ops, now: now)
             if loadError != nil, config != nil { loadError = nil }
         } catch {
@@ -145,9 +154,16 @@ final class AppModel {
 
     // MARK: Config
 
-    /// A fresh config replaces the saved baseline; edits in progress survive
-    /// a background reload unless asked otherwise.
-    private func adopt(_ config: JSONValue, keepingEdits: Bool) {
+    private var savedSettings: (PlanSettings, RepoSettings)? {
+        guard let savedPlan, let savedRepo else { return nil }
+        return (savedPlan, savedRepo)
+    }
+
+    /// A fresh config replaces the saved baseline. With `base`, the settings
+    /// the edits on screen started from, those edits are carried onto it:
+    /// what was edited is kept, and what changed elsewhere meanwhile (the web
+    /// UI) comes in rather than being written back over on the next save.
+    private func adopt(_ config: JSONValue, rebasingOn base: (PlanSettings, RepoSettings)?) {
         self.config = config
         guard let (p, r) = BackrestConfig.read(config) else {
             savedPlan = nil
@@ -158,7 +174,15 @@ final class AppModel {
         }
         savedPlan = p
         savedRepo = r
-        if !keepingEdits || plan == nil {
+        if let base, let plan, let repo, plan != base.0 || repo != base.1 {
+            // Removed or renamed elsewhere: nothing to carry the edits onto,
+            // so they stay as they are and the save says why it fails.
+            if plan.id == p.id, repo.id == r.id,
+               let (mp, mr) = BackrestConfig.read(BackrestConfig.applied(plan, repo, to: config, base: base)) {
+                self.plan = mp
+                self.repo = mr
+            }
+        } else {
             plan = p
             repo = r
         }
@@ -173,16 +197,18 @@ final class AppModel {
         guard let config, let plan, let repo, problems.isEmpty else { return }
         saving = true
         defer { saving = false }
+        let base = savedSettings
         do {
-            let saved = try await BackrestClient.setConfig(BackrestConfig.applied(plan, repo, to: config))
-            adopt(saved, keepingEdits: false)
+            let saved = try await BackrestClient.setConfig(BackrestConfig.applied(plan, repo, to: config, base: base))
+            // Anything edited while the save was under way stays an edit.
+            adopt(saved, rebasingOn: (plan, repo))
             actionError = nil
         } catch {
             // Most likely a modno mismatch: the config changed since it was
             // read. Reload the baseline but keep the edits, so saving again
             // applies them on top of the new version.
             actionError = "Not saved: \(error.localizedDescription). Your changes are kept: click Save to try again."
-            if let fresh = try? await BackrestClient.getConfig() { adopt(fresh, keepingEdits: true) }
+            if let fresh = try? await BackrestClient.getConfig() { adopt(fresh, rebasingOn: base) }
         }
     }
 
@@ -200,11 +226,14 @@ final class AppModel {
     }
 
     /// Backrest refuses to touch a repository, even to probe one, until it
-    /// has an instance name, so the setup names the Mac before testing.
+    /// has an instance name, so the setup names the Mac before testing. The
+    /// name labels nothing until a repository exists, so until then it
+    /// follows the setup field: a Test Connection does not settle it.
     @discardableResult
     func ensureInstance(_ name: String) async throws -> JSONValue {
         var config = try await BackrestClient.getConfig()
-        if (config["instance"]?.string ?? "").isEmpty {
+        let name = name.trimmingCharacters(in: .whitespaces)
+        if !name.isEmpty, config["instance"]?.string != name, !SetupDefaults.instanceSettled(config) {
             config["instance"] = .string(name)
             config = try await BackrestClient.setConfig(config)
             self.config = config
@@ -220,6 +249,9 @@ final class AppModel {
         let repoID = "main", planID = "home"
         config = try await BackrestClient.addRepo(SetupDefaults.repo(id: repoID, uri: r.uri, password: r.password,
                                                                     env: r.env, flags: r.flags, autoUnlock: r.autoUnlock))
+        // The storage exists with this password from here on, whatever
+        // happens to the plan: keep the copy now.
+        Keychain.save(password: r.password, account: r.uri)
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         var plans = config["plans"]?.array ?? []
         plans.removeAll { $0["id"]?.string == planID }
@@ -227,7 +259,6 @@ final class AppModel {
                                         excludes: SetupDefaults.excludes(home: home), everyHours: r.everyHours))
         config["plans"] = .array(plans)
         _ = try await BackrestClient.setConfig(config)
-        Keychain.save(password: r.password, account: r.uri)
         await reload()
         pane = .activity
         await backupNow()
@@ -390,6 +421,12 @@ final class AppModel {
     /// The folder no longer exists in the selected snapshot.
     private(set) var folderMissing = false
     @ObservationIgnored private var listings: [String: [SnapshotEntry]] = [:]
+    /// The newest finished backup or cleanup in the oplog, now and when the
+    /// backup list was read.
+    @ObservationIgnored private var oplogStamp: Int64?
+    @ObservationIgnored private var snapshotsStamp: Int64?
+    /// Read at least once, even if empty then: a first backup appears too.
+    @ObservationIgnored private var snapshotsRead = false
     @ObservationIgnored private var listingTask: Task<Void, Never>?
 
     /// The storage's host or folder name, for messages: "nas.local".
@@ -412,6 +449,8 @@ final class AppModel {
 
     func loadSnapshots(force: Bool = false) async {
         guard force || snapshots.isEmpty, let plan = savedPlan else { return }
+        snapshotsStamp = oplogStamp
+        snapshotsRead = true
         snapshotsLoading = true
         defer { snapshotsLoading = false }
         do {
@@ -551,10 +590,12 @@ final class AppModel {
         let target = QuickLookCache.root.appending(path: UUID().uuidString).path
         previewTask = Task {
             defer { if !Task.isCancelled { previewing = nil } }
+            var started: Int64?
             do {
                 guard let id = try await BackrestClient.restore(repo: plan.repo, plan: plan.id, snapshot: snapshot.id,
                                                                 path: entry.path, target: target)
                 else { throw Failure("The backup engine did not start the preview.") }
+                started = id
                 // Backrest queues the restore. Behind a running backup it
                 // waits for that to end, so the wait slows down until it runs,
                 // and gives up after a minute of waiting: a backup can take hours.
@@ -580,10 +621,13 @@ final class AppModel {
                         continue
                     }
                 }
-            } catch is CancellationError {
-                return
             } catch {
-                guard !Task.isCancelled else { return }
+                // Given up on: the file is not wanted any more, so the
+                // restore it queued should not hold the engine.
+                if Task.isCancelled || error is CancellationError {
+                    if let started { Task { try? await BackrestClient.cancel(operation: started) } }
+                    return
+                }
                 actionError = error.localizedDescription
             }
         }
@@ -600,12 +644,15 @@ final class AppModel {
         if let h = highlight, (h as NSString).deletingLastPathComponent != path { highlight = nil }
         folder = path
         let key = snapshot.id + "\u{0}" + path
+        // Whatever was being listed is not what is shown any more.
+        listingTask?.cancel()
         if let cached = listings[key] {
             entries = cached
+            entriesLoading = false
             folderMissing = false
+            browseError = nil
             return
         }
-        listingTask?.cancel()
         entriesLoading = true
         listingTask = Task {
             defer { if !Task.isCancelled { entriesLoading = false } }

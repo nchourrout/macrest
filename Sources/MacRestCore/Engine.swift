@@ -188,6 +188,12 @@ public enum SetupDefaults {
     }
 
     /// Whether Backrest's config still needs a setup: no repository or no plan.
+    /// The machine name labels backups once a repository exists; before
+    /// that it is still the setup's to change.
+    public static func instanceSettled(_ config: JSONValue?) -> Bool {
+        !(config?["instance"]?.string ?? "").isEmpty && !(config?["repos"]?.array ?? []).isEmpty
+    }
+
     public static func needsSetup(_ config: JSONValue) -> Bool {
         (config["repos"]?.array ?? []).isEmpty || (config["plans"]?.array ?? []).isEmpty
     }

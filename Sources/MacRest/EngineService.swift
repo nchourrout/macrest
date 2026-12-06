@@ -75,6 +75,8 @@ final class EngineService {
                     await install()
                 } else {
                     state = .running
+                    // A start that once outlasted install's wait left these.
+                    Self.removeOldVersions(keeping: (paths.binary as NSString).deletingLastPathComponent)
                 }
             } else {
                 var homebrew: String?
@@ -82,6 +84,13 @@ final class EngineService {
                 state = .external(label: homebrew)
             }
             return
+        }
+        // Ours, current, but not answering yet: at login launchd starts it
+        // as MacRest opens, and a restart here would kill it mid-start (or
+        // mid-backup, when it is just slow). Give it the time to come up.
+        if ours, FileManager.default.isExecutableFile(atPath: paths.binary), !agentIsStale {
+            state = .installing("Starting the backup engine…")
+            if await waitFor(answering: true) { state = .running; return }
         }
         await install()
     }
@@ -97,8 +106,13 @@ final class EngineService {
         for label in EngineAgent.homebrewLabels where await isLoaded(label) {
             await Self.run("/bin/launchctl", ["bootout", "gui/\(uid)/\(label)"])
         }
-        // The port has to be free before ours binds it.
-        for _ in 0..<50 where await answers() { try? await Task.sleep(for: .milliseconds(200)) }
+        // The port has to be free before ours binds it. Still answering:
+        // something other than Homebrew's service runs it, and installing
+        // ours would crash-loop on the busy port while that one passed for ours.
+        guard await waitFor(answering: false) else {
+            state = .failed("Another Backrest is still running on port 9898, started outside Homebrew. Quit it, then click Take Over again.")
+            return
+        }
         await install()
     }
 
@@ -118,30 +132,44 @@ final class EngineService {
         state = .installing("Restarting the backup engine…")
         guard await isLoaded(EngineAgent.label) else { await install(); return }
         await Self.run("/bin/launchctl", ["kickstart", "-k", "gui/\(uid)/\(EngineAgent.label)"])
-        await waitUntilAnswering()
+        await startedOrFailed()
     }
 
     // MARK: Install
 
     private func install() async {
-        do {
-            if !FileManager.default.isExecutableFile(atPath: paths.binary) {
-                state = .installing("Downloading Backrest \(BackrestRelease.version)…")
+        if !FileManager.default.isExecutableFile(atPath: paths.binary) {
+            state = .installing("Downloading Backrest \(BackrestRelease.version)…")
+            do {
                 try await Self.download(to: paths.binary)
+            } catch {
+                log.error("download failed: \(error.localizedDescription, privacy: .public)")
+                // An update that could not be fetched (offline) leaves the
+                // current engine running: it still backs up, and the update
+                // is tried again at the next launch.
+                state = await answers() ? .running : .failed(error.localizedDescription)
+                return
             }
-            state = .installing("Starting the backup engine…")
+        }
+        state = .installing("Starting the backup engine…")
+        do {
             try await writeAgent()
-            await waitUntilAnswering()
         } catch {
             log.error("install failed: \(error.localizedDescription, privacy: .public)")
             state = .failed(error.localizedDescription)
+            return
         }
+        // Earlier versions go only once this one runs: until then they are
+        // what is left to fall back on.
+        if await startedOrFailed() { Self.removeOldVersions(keeping: (paths.binary as NSString).deletingLastPathComponent) }
     }
 
     /// Off the main actor: hashing and unpacking a 30 MB archive is not UI work.
     nonisolated private static func download(to binary: String) async throws {
         guard let expected = BackrestRelease.checksum() else { throw Failure("No Backrest build for \(BackrestRelease.arch).") }
         let (file, response) = try await URLSession.shared.download(from: BackrestRelease.url())
+        // The download is left for the caller to remove.
+        defer { try? FileManager.default.removeItem(at: file) }
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw Failure("The backup engine could not be downloaded. Check the internet connection and try again.") }
         let data = try Data(contentsOf: file)
         let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
@@ -162,7 +190,6 @@ final class EngineService {
         try? FileManager.default.removeItem(atPath: binary)
         try FileManager.default.moveItem(at: work.appending(path: "backrest"), to: URL(fileURLWithPath: binary))
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary)
-        removeOldVersions(keeping: dir)
     }
 
     /// Earlier pinned versions, once the new one is in place.
@@ -195,12 +222,20 @@ final class EngineService {
         }
     }
 
-    private func waitUntilAnswering() async {
+    /// Polls the port for up to 20 s until it answers, or stops answering.
+    private func waitFor(answering: Bool) async -> Bool {
         for _ in 0..<100 {
-            if await answers() { state = .running; return }
+            if await answers() == answering { return true }
             try? await Task.sleep(for: .milliseconds(200))
         }
-        state = .failed("The backup engine did not start. Its log is at \(paths.log).")
+        return false
+    }
+
+    @discardableResult
+    private func startedOrFailed() async -> Bool {
+        let up = await waitFor(answering: true)
+        state = up ? .running : .failed("The backup engine did not start. Its log is at \(paths.log).")
+        return up
     }
 
     // MARK: Probes

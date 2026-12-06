@@ -41,6 +41,44 @@ import Testing
                              unlockedAt: now.addingTimeInterval(-600)).severity == .ok)
     }
 
+    @Test func unlockClearsOnlyLockFailures() throws {
+        // Damage a check found is not undone by removing a lock.
+        let damaged = try overview([op(1, "operationBackup", "STATUS_SUCCESS", hoursAgo: 2),
+                                    op(3, "operationCheck", "STATUS_ERROR", hoursAgo: 3, message: "pack abc contained in index but not found")],
+                                   unlockedAt: now.addingTimeInterval(-600))
+        #expect(damaged.failingMaintenance == ["Verification"])
+        #expect(damaged.severity == .warning)
+    }
+
+    @Test func unreachableMaintenanceIsNotFailing() throws {
+        let offline = "failed\nOutput:\nssh: connect to host h port 22: Operation timed out\nFatal: unable to open repository at sftp:h:/r: unable to start the sftp session"
+        let o = try overview([op(1, "operationBackup", "STATUS_SUCCESS", hoursAgo: 2),
+                              op(3, "operationCheck", "STATUS_ERROR", hoursAgo: 3, message: offline)])
+        #expect(o.failingMaintenance.isEmpty)
+        #expect(o.severity == .ok)
+        // Nor does it hide damage the last check that got through found.
+        let hidden = try overview([op(1, "operationBackup", "STATUS_SUCCESS", hoursAgo: 2),
+                                   op(2, "operationCheck", "STATUS_ERROR", hoursAgo: 30, message: "pack abc contained in index but not found"),
+                                   op(3, "operationCheck", "STATUS_ERROR", hoursAgo: 3, message: offline)])
+        #expect(hidden.failingMaintenance == ["Verification"])
+    }
+
+    @Test func backupListStampMovesOnFinishedBackupsAndCleanups() throws {
+        let ops = try decodeOps([op(1, "operationBackup", "STATUS_SUCCESS", hoursAgo: 3),
+                                 op(2, "operationForget", "STATUS_SUCCESS", hoursAgo: 3, flow: 1),
+                                 op(3, "operationCheck", "STATUS_SUCCESS", hoursAgo: 2),
+                                 op(4, "operationBackup", "STATUS_INPROGRESS", hoursAgo: 0.1)])
+        // The running backup and the check change no backup list.
+        #expect(Activity.backupListStamp(ops) == 2)
+        #expect(Activity.backupListStamp([]) == nil)
+    }
+
+    @Test func unknownBackupStatusIsNotHealthy() throws {
+        let o = try overview([op(1, "operationBackup", "STATUS_SOMETHING_NEW", hoursAgo: 2)])
+        #expect(o.severity == .unknown)
+        #expect(o.title != "Backups healthy")
+    }
+
     @Test func runningAndNext() throws {
         let first = try overview([op(1, "operationBackup", "STATUS_INPROGRESS", hoursAgo: 0.1)])
         #expect(first.title == "First backup running")

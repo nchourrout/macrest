@@ -31,6 +31,13 @@ import Testing
         #expect(ex.contains("**/node_modules"))
         #expect(SetupDefaults.instanceID(from: "Alex's MacBook Pro") == "alex-s-macbook-pro")
         #expect(SetupDefaults.instanceID(from: "--") == "mac")
+        // The name is the setup's to change until a repository carries it.
+        let named = JSONValue.object(["instance": .string("old-mac")])
+        #expect(!SetupDefaults.instanceSettled(named))
+        #expect(!SetupDefaults.instanceSettled(nil))
+        var withRepo = named
+        withRepo["repos"] = .array([.object(["id": .string("main")])])
+        #expect(SetupDefaults.instanceSettled(withRepo))
         // Accents fold to ASCII: the id goes into tags and file names.
         #expect(SetupDefaults.instanceID(from: "Hélène’s MacBook") == "helene-s-macbook")
         #expect(SetupDefaults.instanceID(from: "Mac de José") == "mac-de-jose")

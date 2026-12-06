@@ -33,10 +33,7 @@ struct MaintenanceRow<Action: View>: View {
     var busy = false
     @ViewBuilder var action: Action
 
-    private var superseded: Bool {
-        guard let last, last.outcome.severity != .ok else { return false }
-        return last.predates(unlock: unlockedAt)
-    }
+    private var superseded: Bool { last?.supersededByUnlock(unlockedAt) ?? false }
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {

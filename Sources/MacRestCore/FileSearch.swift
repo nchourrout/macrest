@@ -56,7 +56,11 @@ public enum FileSearch {
     public static func pattern(_ query: String) -> String {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "[", with: "[[]")
-        return q.contains(where: { "*?".contains($0) }) ? q : "*\(q)*"
+        guard q.contains(where: { "*?".contains($0) }) else { return "*\(q)*" }
+        // A leading dash would make restic read the pattern as a flag. `--`
+        // cannot help: Backrest appends the storage's own options after the
+        // command, and they would become patterns. A class matches the dash.
+        return q.hasPrefix("-") ? "[\\-]" + q.dropFirst() : q
     }
 
     /// What a search covers, in words, or nil when there is nothing to search.

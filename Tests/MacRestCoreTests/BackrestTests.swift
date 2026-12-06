@@ -42,6 +42,45 @@ import Testing
         #expect(try roundTrip(BackrestConfig.applied(p, r, to: minimal)) == minimal)
     }
 
+    @Test func editsTouchOnlyTheirOwnKeys() throws {
+        let minimal = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"modno":1,"repos":[{"id":"r","uri":"/b","checkPolicy":{"schedule":{"maxFrequencyDays":30,"clock":"CLOCK_LAST_RUN_TIME"}},"prunePolicy":{"schedule":{"maxFrequencyDays":7}}}],"plans":[{"id":"home","repo":"r","paths":["/u"]}]}"#.utf8))
+        var (p, r) = try #require(BackrestConfig.read(minimal))
+        r.checkSchedule = .everyDays(14)
+        r.pruneSchedule = .everyDays(14)
+        let out = try #require(BackrestConfig.applied(p, r, to: minimal)["repos"]?.array?.first)
+        // A schedule edit writes no check mode or prune threshold nobody set.
+        #expect(out["checkPolicy"]?["structureOnly"] == nil)
+        #expect(out["prunePolicy"]?["maxUnusedPercent"] == nil)
+        // Interval to cron: the interval's clock does not follow.
+        p.schedule = .cron("0 * * * *")
+        let plan = try #require(BackrestConfig.applied(p, r, to: minimal)["plans"]?.array?.first)
+        #expect(plan["schedule"]?["clock"]?.string == "CLOCK_LOCAL")
+        #expect(ScheduleSetting.everyDays(2).json(keepingClock: .object(["maxFrequencyDays": .number(1), "clock": .string("CLOCK_UTC")]))["clock"]?.string == "CLOCK_UTC")
+    }
+
+    @Test func editsOnAChangedConfigKeepTheOtherChanges() throws {
+        let c = try config()
+        let base = try #require(BackrestConfig.read(c))
+        // Edited here: the excludes. Changed elsewhere meanwhile: retention.
+        var (plan, repo) = base
+        plan.excludes.append("**/.venv")
+        var elsewhere = base.0
+        elsewhere.retention = .buckets(TimeBuckets(daily: 99))
+        let fresh = BackrestConfig.applied(elsewhere, base.1, to: c)
+        let out = try #require(BackrestConfig.read(BackrestConfig.applied(plan, repo, to: fresh, base: base)))
+        #expect(out.0.retention == .buckets(TimeBuckets(daily: 99)))
+        #expect(out.0.excludes.last == "**/.venv")
+        repo = out.1
+        #expect(repo == base.1)
+        // With no conflict the base is what the document reads as, and the
+        // save writes exactly what it did without one.
+        var edited = base
+        edited.0.excludes.append("**/.venv")
+        edited.0.schedule = .cron("0 * * * *")
+        edited.1.checkMode = .readData(percent: 5)
+        #expect(BackrestConfig.applied(edited.0, edited.1, to: c, base: base) == BackrestConfig.applied(edited.0, edited.1, to: c))
+    }
+
     @Test func editsKeepUnmodelledFields() throws {
         let c = try config()
         var (plan, repo) = try #require(BackrestConfig.read(c))

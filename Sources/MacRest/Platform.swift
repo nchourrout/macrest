@@ -19,7 +19,8 @@ enum Pasteboard {
 enum Terminal {
     static func run(_ command: String) {
         let file = FileManager.default.temporaryDirectory.appending(path: "macrest-\(UUID().uuidString.prefix(8)).command")
-        let script = "#!/bin/zsh -l\n\(command)\necho\nread -sk 1 '?Done. Press any key to close.'\n"
+        // The script removes itself once Terminal has started it.
+        let script = "#!/bin/zsh -l\nrm -f \"$0\"\n\(command)\necho\nread -sk 1 '?Done. Press any key to close.'\n"
         guard (try? script.write(to: file, atomically: true, encoding: .utf8)) != nil else { return }
         try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
         NSWorkspace.shared.open(file)

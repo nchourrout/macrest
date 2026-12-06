@@ -55,7 +55,7 @@ struct SetupView: View {
     @ViewState private var publicKey: String?
 
     private var home: String { FileManager.default.homeDirectoryForCurrentUser.path }
-    private var instanceIsSet: Bool { !((model.config?["instance"]?.string ?? "").isEmpty) }
+    private var instanceIsSet: Bool { SetupDefaults.instanceSettled(model.config) }
 
     var body: some View {
         Form {
@@ -143,6 +143,11 @@ struct SetupView: View {
         .formStyle(.grouped)
         .onChange(of: form.uri) { probe = nil; existing = nil }
         .onChange(of: form.kind) { error = nil; publicKey = nil }
+        .onAppear {
+            // A name Backrest already has (an earlier attempt, a Backrest set
+            // up before MacRest) is the starting point, not this Mac's default.
+            if let name = model.config?["instance"]?.string, !name.isEmpty { instance = name }
+        }
     }
 
     /// Why Start is greyed out, when the storage fields are complete: the
@@ -208,7 +213,8 @@ struct SetupView: View {
         defer { working = false }
         do {
             try await model.setUp(.init(uri: form.uri, password: password, env: form.env, flags: form.flags,
-                                        instance: instance, paths: [home], everyHours: everyHours, autoUnlock: autoUnlock))
+                                        instance: instance, paths: [home],
+                                        everyHours: everyHours, autoUnlock: autoUnlock))
         } catch {
             self.error = Self.explain(error.localizedDescription)
         }

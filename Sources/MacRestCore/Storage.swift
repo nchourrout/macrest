@@ -156,6 +156,7 @@ public struct StorageForm: Sendable, Equatable {
         case .disk: return trim(folder).isEmpty ? "Choose a disk or a folder." : nil
         case .sftp:
             if trim(host).isEmpty { return "Enter the server's address." }
+            if !trim(port).isEmpty, Int(trim(port)).map({ (1...65535).contains($0) }) != true { return "The port is a number, 22 by default." }
             if trim(remotePath).isEmpty { return "Enter the folder on the server." }
             if sshAuth == .dedicated, trim(identityFile).isEmpty { return "Create the key for MacRest first." }
             return nil
@@ -178,7 +179,13 @@ public struct StorageForm: Sendable, Equatable {
         guard kind == .sftp, sshAuth == .dedicated, !trim(identityFile).isEmpty, !trim(host).isEmpty else { return nil }
         let who = trim(user).isEmpty ? trim(host) : "\(trim(user))@\(trim(host))"
         let port = Int(trim(port)).map { $0 != 22 ? " -p \($0)" : "" } ?? ""
-        return "ssh-copy-id -i '\(trim(identityFile)).pub'\(port) \(who)"
+        return "ssh-copy-id -i \(Self.shellQuoted(trim(identityFile) + ".pub"))\(port) \(Self.shellQuoted(who))"
+    }
+
+    /// One shell word whatever it holds: the fields are typed or pasted, and
+    /// this runs in the person's own shell.
+    static func shellQuoted(_ s: String) -> String {
+        "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 }
 
