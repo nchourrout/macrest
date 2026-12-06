@@ -19,8 +19,12 @@ public enum ScheduleSetting: Sendable, Equatable, Hashable {
     /// not edited here. A fresh interval counts from the last run (Backrest's
     /// own default for its interval schedules), a cron runs on local time.
     func json(keepingClock old: JSONValue?) -> JSONValue {
-        let defaultClock = if case .cron = self { "CLOCK_LOCAL" } else { "CLOCK_LAST_RUN_TIME" }
-        let clock = JSONValue.string(old?["clock"]?.string ?? defaultClock)
+        let isCron = if case .cron = self { true } else { false }
+        // Kept only within the same kind: an interval's last-run clock means
+        // nothing to a cron, and a cron's local clock restarts an interval
+        // at every Backrest launch.
+        let sameKind = old.map { ($0["cron"] != nil) == isCron } ?? false
+        let clock = JSONValue.string((sameKind ? old?["clock"]?.string : nil) ?? (isCron ? "CLOCK_LOCAL" : "CLOCK_LAST_RUN_TIME"))
         switch self {
         case .disabled: return .object(["disabled": .bool(true)])
         case let .everyHours(h): return .object(["maxFrequencyHours": .number(Double(h)), "clock": clock])
@@ -210,11 +214,16 @@ public enum BackrestConfig {
     /// Only what differs from the document is written: Backrest leaves its
     /// defaults out, and filling them in on a save that changed nothing
     /// would rewrite settings nobody touched.
-    public static func applied(_ plan: PlanSettings, _ repo: RepoSettings, to config: JSONValue) -> JSONValue {
+    ///
+    /// `base` is what the edits started from, when the document changed
+    /// since: only what was edited from it is written, so a setting changed
+    /// elsewhere meanwhile (the web UI) is kept, not reverted.
+    public static func applied(_ plan: PlanSettings, _ repo: RepoSettings, to config: JSONValue,
+                               base: (PlanSettings, RepoSettings)? = nil) -> JSONValue {
         var config = config
         if var plans = config["plans"]?.array, let i = plans.firstIndex(where: { $0["id"]?.string == plan.id }) {
             var p = plans[i]
-            let old = planSettings(p)
+            let old = base?.0 ?? planSettings(p)
             if plan.paths != old.paths { p["paths"] = .array(plan.paths.map(JSONValue.string)) }
             if plan.excludes != old.excludes { p["excludes"] = .array(plan.excludes.map(JSONValue.string)) }
             if plan.schedule != old.schedule { p["schedule"] = plan.schedule.json(keepingClock: p["schedule"]) }
@@ -225,19 +234,21 @@ public enum BackrestConfig {
         }
         if var repos = config["repos"]?.array, let i = repos.firstIndex(where: { $0["id"]?.string == repo.id }) {
             var r = repos[i]
-            let old = repoSettings(r)
+            let old = base?.1 ?? repoSettings(r)
             if repo.checkSchedule != old.checkSchedule || repo.checkMode != old.checkMode {
                 var check = r["checkPolicy"] ?? .object([:])
                 if repo.checkSchedule != old.checkSchedule {
                     check["schedule"] = repo.checkSchedule.json(keepingClock: check["schedule"])
                 }
-                switch repo.checkMode {
-                case .structureOnly:
-                    check["structureOnly"] = .bool(true)
-                    check["readDataSubsetPercent"] = nil
-                case let .readData(pct):
-                    check["structureOnly"] = nil
-                    check["readDataSubsetPercent"] = .number(pct)
+                if repo.checkMode != old.checkMode {
+                    switch repo.checkMode {
+                    case .structureOnly:
+                        check["structureOnly"] = .bool(true)
+                        check["readDataSubsetPercent"] = nil
+                    case let .readData(pct):
+                        check["structureOnly"] = nil
+                        check["readDataSubsetPercent"] = .number(pct)
+                    }
                 }
                 r["checkPolicy"] = check
             }
@@ -246,7 +257,9 @@ public enum BackrestConfig {
                 if repo.pruneSchedule != old.pruneSchedule {
                     prune["schedule"] = repo.pruneSchedule.json(keepingClock: prune["schedule"])
                 }
-                prune["maxUnusedPercent"] = .number(repo.pruneMaxUnusedPercent)
+                if repo.pruneMaxUnusedPercent != old.pruneMaxUnusedPercent {
+                    prune["maxUnusedPercent"] = .number(repo.pruneMaxUnusedPercent)
+                }
                 r["prunePolicy"] = prune
             }
             if repo.autoUnlock != old.autoUnlock { r["autoUnlock"] = repo.autoUnlock ? .bool(true) : nil }

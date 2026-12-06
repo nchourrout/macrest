@@ -109,10 +109,11 @@ public struct BackrestOperation: Decodable, Sendable, Identifiable, Equatable {
         outcome.severity == .error && (reason ?? "").range(of: #"\blocked\b"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
-    /// Finished before the last unlock: a failure then hit a lock that is
-    /// gone, so it is history, not a live problem.
-    public func predates(unlock unlockedAt: Date?) -> Bool {
-        unlockedAt.map { finishedAt < $0 } ?? false
+    /// A lock failure from before the last unlock: the lock it hit is gone,
+    /// so it is history, not a live problem. Any other failure stays live
+    /// whatever was unlocked since.
+    public func supersededByUnlock(_ unlockedAt: Date?) -> Bool {
+        failedOnLock && unlockedAt.map { finishedAt < $0 } ?? false
     }
 
     public enum Outcome: Sendable, Equatable {
@@ -409,7 +410,7 @@ extension Activity {
     public static func blockedByLock(_ flows: [ActivityFlow], unlockedAt: Date?) -> Bool {
         [BackrestOperation.Kind.forget, .prune, .check].contains { kind in
             guard let last = lastFinished(kind, in: flows) else { return false }
-            return last.failedOnLock && !last.predates(unlock: unlockedAt)
+            return last.failedOnLock && !last.supersededByUnlock(unlockedAt)
         }
     }
 
@@ -422,10 +423,17 @@ extension Activity {
 
     /// The newest finished run of one kind, anywhere in the log: a check or a
     /// prune is its own flow, a forget rides inside a backup's.
-    public static func lastFinished(_ kind: BackrestOperation.Kind, in flows: [ActivityFlow]) -> BackrestOperation? {
+    public static func lastFinished(_ kind: BackrestOperation.Kind, in flows: [ActivityFlow],
+                                    reachingStorage: Bool = false) -> BackrestOperation? {
         flows.flatMap(\.steps)
-            .filter { $0.kind == kind && !$0.outcome.isUnderway }
+            .filter { $0.kind == kind && !$0.outcome.isUnderway && !(reachingStorage && $0.storageUnreachable) }
             .max { $0.id < $1.id }
+    }
+
+    /// The newest finished backup or cleanup: when it moves, the list of
+    /// backups changed.
+    public static func backupListStamp(_ operations: [BackrestOperation]) -> Int64? {
+        operations.lazy.filter { ($0.kind == .backup || $0.kind == .forget) && !$0.outcome.isUnderway }.map(\.id).max()
     }
 }
 
@@ -449,7 +457,7 @@ extension Activity {
         let lockFailure = { (op: BackrestOperation) in op.failedOnLock }
         let forgets = flows.flatMap(\.steps).filter { $0.kind == .forget }.sorted { $0.id > $1.id }
         guard let last = forgets.first, lockFailure(last), let reason = last.reason else { return nil }
-        if last.predates(unlock: unlockedAt) { return nil }
+        if last.supersededByUnlock(unlockedAt) { return nil }
         let streak = forgets.prefix(while: lockFailure).count
         return StaleLock(failedRuns: streak, coversWholeLog: streak == forgets.count, reason: reason)
     }

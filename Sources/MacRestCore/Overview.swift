@@ -104,8 +104,14 @@ public struct Overview: Sendable, Equatable {
 
         let maintenance: [BackrestOperation.Kind] = [.forget, .prune, .check]
         let failing = maintenance.compactMap { kind -> String? in
-            guard let last = Activity.lastFinished(kind, in: flows), last.outcome.severity == .error else { return nil }
-            if last.predates(unlock: unlockedAt) { return nil }
+            // An offline run is a missed one, as for backups: judged on the
+            // last run that reached the storage, so it neither fails nor
+            // hides an earlier real failure.
+            guard let last = Activity.lastFinished(kind, in: flows, reachingStorage: true),
+                  last.outcome.severity == .error else { return nil }
+            // An unlock clears only what the lock caused: a check that found
+            // damage still counts.
+            if last.supersededByUnlock(unlockedAt) { return nil }
             return kind.title
         }
 
@@ -153,6 +159,9 @@ public struct Overview: Sendable, Equatable {
             let failures = sinceClean.filter { $0.outcome.severity == .error }.count
             o.severity = failures * 100 >= errorPct * sinceClean.count ? .error : .warning
             o.title = "Last backup had warnings"
+        case .unknown:
+            o.severity = .unknown
+            o.title = "Last backup status unknown"
         default:
             o.title = running ? "Backing up" : "Backups healthy"
         }

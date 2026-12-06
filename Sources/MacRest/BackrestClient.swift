@@ -17,6 +17,12 @@ enum BackrestClient {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(body)
         request.timeoutInterval = timeout
+        return try await send(request)
+    }
+
+    /// Sends a request, mapping a dead engine, a timeout and a Connect error
+    /// to the sentence to show.
+    private static func send(_ request: URLRequest) async throws -> Data {
         let (data, response): (Data, URLResponse)
         do {
             (data, response) = try await URLSession.shared.data(for: request)
@@ -101,8 +107,8 @@ enum BackrestClient {
         request.setValue(ConnectStream.contentType, forHTTPHeaderField: "Content-Type")
         request.httpBody = ConnectStream.envelope(try JSONEncoder().encode(JSONValue.object(["ref": .string(ref)])))
         request.timeoutInterval = 20
-        let (data, _) = try await URLSession.shared.data(for: request)
-        let log = ConnectStream.logText(data)
+        // A refusal comes back as a plain Connect error, not a stream.
+        let log = ConnectStream.logText(try await send(request))
         if let error = log.error, log.text.isEmpty { throw Failure(error) }
         return log.text
     }

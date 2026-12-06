@@ -26,7 +26,7 @@ import Testing
         f.identityFile = "/k/id_ed25519"
         f.knownHostsFile = "/k/known_hosts"
         #expect(f.flags == ["--option=sftp.args='-oBatchMode=yes -i /k/id_ed25519 -p 2222 -oUserKnownHostsFile=/k/known_hosts'"])
-        #expect(f.copyKeyCommand == "ssh-copy-id -i '/k/id_ed25519.pub' -p 2222 me@nas.local")
+        #expect(f.copyKeyCommand == "ssh-copy-id -i '/k/id_ed25519.pub' -p 2222 'me@nas.local'")
     }
 
     @Test func s3KeepsCredentialsOutOfTheURI() {

@@ -48,6 +48,11 @@ let times: [String: Date] = ["aa": Date(timeIntervalSince1970: 100), "bb": Date(
     @Test func commandQuotesThePattern() {
         #expect(FileSearch.pattern("  report ") == "*report*")
         #expect(FileSearch.pattern("*.pdf") == "*.pdf")
+        // A leading dash is matched, never read as a flag (checked against
+        // restic through Backrest's RunCommand).
+        #expect(FileSearch.pattern("-draft*") == #"[\-]draft*"#)
+        #expect(FileSearch.command(query: "-draft*", snapshots: ["aa"]) == #"find --json --ignore-case --snapshot aa "[\\-]draft*""#)
+        #expect(FileSearch.pattern("-draft") == "*-draft*")
         // Brackets are part of names, not character classes.
         #expect(FileSearch.pattern("Drafts [old]") == "*Drafts [[]old]*")
         #expect(FileSearch.command(query: "my \"q\\", snapshots: ["aa", "bb"])
