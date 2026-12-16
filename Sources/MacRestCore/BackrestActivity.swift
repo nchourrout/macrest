@@ -4,7 +4,7 @@ import Foundation
 /// flows. A flow is one execution: a scheduled backup brings its
 /// snapshot indexing, its forget and the hooks that fired with it.
 public struct BackrestOperation: Decodable, Sendable, Identifiable, Equatable {
-    public enum Kind: Sendable, Equatable {
+    public enum Kind: Sendable, Equatable, CaseIterable {
         case backup, forget, prune, check, indexSnapshot, restore, stats, hook, command, unknown
 
         public var title: String {
@@ -85,6 +85,8 @@ public struct BackrestOperation: Decodable, Sendable, Identifiable, Equatable {
     public var end: Date?
     public var message: String?
     public var logref: String?
+    /// There is something to show behind a Log button.
+    public var hasLog: Bool { logref != nil || message != nil }
     public var kind: Kind
     public var backup: BackupProgress?
     public var stats: Stats?

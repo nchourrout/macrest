@@ -263,6 +263,8 @@ struct KindPicker: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
         .padding(.vertical, 4)
@@ -278,11 +280,14 @@ struct StorageFields: View {
     @ViewState private var keyError: String?
     /// Bumped when a disk is plugged in or out, so the list follows.
     @ViewState private var mounts = 0
+    /// Read off the main thread when the form opens and on each mount: a
+    /// sleeping network volume can take seconds to answer.
+    @ViewState private var volumes: [URL]?
 
     var body: some View {
         Group {
             switch form.kind {
-            case .disk: disk.id(mounts)
+            case .disk: disk
             case .sftp: sftp
             case .s3: s3
             case .b2: b2
@@ -291,25 +296,22 @@ struct StorageFields: View {
             }
         }
         .onReceive(Volumes.changes) { _ in mounts += 1 }
+        // Only the disk form lists volumes: a sleeping network one is not
+        // woken for an SFTP or S3 setup.
+        .task(id: form.kind == .disk ? mounts : -1) {
+            if form.kind == .disk { volumes = await Volumes.external() }
+        }
     }
 
     // MARK: Disk
 
-    private var externalVolumes: [URL] {
-        let keys: [URLResourceKey] = [.volumeIsInternalKey, .volumeIsRootFileSystemKey, .volumeIsBrowsableKey]
-        return (FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? [])
-            .filter { url in
-                let v = try? url.resourceValues(forKeys: Set(keys))
-                return v?.volumeIsRootFileSystem != true && v?.volumeIsInternal != true && v?.volumeIsBrowsable != false
-            }
-    }
-
     @ViewBuilder private var disk: some View {
-        let volumes = externalVolumes
-        if volumes.isEmpty {
+        if volumes == nil {
+            ProgressView().controlSize(.small)
+        } else if let volumes, volumes.isEmpty {
             Text("No external disk is connected. Connect one, or choose any folder.").font(.callout).foregroundStyle(.secondary)
         } else {
-            ForEach(volumes, id: \.self) { v in
+            ForEach(volumes ?? [], id: \.self) { v in
                 let target = v.appending(path: "MacRest Backups").path
                 Button {
                     form.folder = target
@@ -318,11 +320,14 @@ struct StorageFields: View {
                         Image(nsImage: NSWorkspace.shared.icon(forFile: v.path)).resizable().frame(width: 20, height: 20)
                         Text(v.lastPathComponent)
                         Spacer()
-                        if form.folder == target { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
+                        if form.folder == target {
+                            Image(systemName: "checkmark").foregroundStyle(Color.accentColor).accessibilityHidden(true)
+                        }
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(form.folder == target ? .isSelected : [])
             }
         }
         LabeledContent("Folder") {

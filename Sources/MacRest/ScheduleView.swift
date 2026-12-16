@@ -33,7 +33,7 @@ struct ScheduleView: View {
                     HStack {
                         Text("Backups to keep")
                         Spacer()
-                        Button("Time Machine Style") {
+                        Button("Use Time Machine Style") {
                             plan.wrappedValue.retention = .buckets(.timeMachine)
                         }
                         .controlSize(.small)

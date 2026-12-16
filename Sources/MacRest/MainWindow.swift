@@ -92,17 +92,13 @@ struct MainWindow: View {
                     Label("Back Up Now", systemImage: "arrow.clockwise.icloud")
                         .labelStyle(.titleAndIcon)
                 }
-                .disabled(model.savedPlan == nil || model.isBusy(.backup))
-                .help("Start a backup now")
+                .disabled(!model.canBackUp)
+                .help("Start a backup now (⌘B)")
             }
         }
         ToolbarItem(placement: .primaryAction) {
             Menu {
-                Button("Refresh") { Task { await model.reload() } }
-                Divider()
-                Button("Restart Backup Engine") { Task { await EngineService.shared.restart(); await model.reload() } }
-                    .disabled(!EngineService.shared.canRestart)
-                Button("Open Backrest Web Interface") { NSWorkspace.shared.open(URL(string: Links.backrestURL)!) }
+                EngineMenuItems(model: model)
                 Divider()
                 Toggle("Open at Login", isOn: Binding(get: { AppDelegate.opensAtLogin },
                                                       set: { AppDelegate.opensAtLogin = $0 }))

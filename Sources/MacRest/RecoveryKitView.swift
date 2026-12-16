@@ -12,7 +12,7 @@ struct RecoveryKitSheet: View {
             HStack(spacing: 10) {
                 Image(systemName: "key.viewfinder").font(.system(size: 26)).foregroundStyle(Color.accentColor)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(RecoveryKit.title).font(.headline)
+                    Text(RecoveryKit.title).font(.headline).accessibilityAddTraits(.isHeader)
                     Text(RecoveryKit.warning).font(.callout).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -68,6 +68,6 @@ struct RecoveryKitRow: View {
     var body: some View {
         NoticeRow(symbol: "key",
                   text: "Only this Mac knows the password to your backups. If it is lost, they cannot be opened: keep a recovery kit somewhere else.",
-                  button: "Recovery Kit…", action: open)
+                  button: "Show Recovery Kit…", action: open)
     }
 }

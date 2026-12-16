@@ -8,6 +8,7 @@ public enum Links {
     /// Backrest instead (a demo or test instance), and MacRest then leaves its
     /// own service alone.
     public static let backrestURL = ProcessInfo.processInfo.environment["MACREST_BACKREST_URL"] ?? "http://localhost:9898"
+    public static var backrestWeb: URL { URL(string: backrestURL)! }
     public static var usesExternalBackrest: Bool { ProcessInfo.processInfo.environment["MACREST_BACKREST_URL"] != nil }
 }
 

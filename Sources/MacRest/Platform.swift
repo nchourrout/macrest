@@ -176,10 +176,23 @@ final class SpaceKeyMonitor {
 
 /// Disks plugged in or out, for a list of them to follow.
 enum Volumes {
-    static var changes: AnyPublisher<Notification, Never> {
+    /// One publisher for the app: built per render, SwiftUI resubscribed on each.
+    @MainActor static let changes: AnyPublisher<Notification, Never> = {
         let center = NSWorkspace.shared.notificationCenter
         return center.publisher(for: NSWorkspace.didMountNotification)
             .merge(with: center.publisher(for: NSWorkspace.didUnmountNotification))
             .eraseToAnyPublisher()
+    }()
+
+    /// Mounted disks that are neither internal nor the system volume.
+    static func external() async -> [URL] {
+        await Task.detached(priority: .userInitiated) {
+            let keys: [URLResourceKey] = [.volumeIsInternalKey, .volumeIsRootFileSystemKey, .volumeIsBrowsableKey]
+            return (FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? [])
+                .filter { url in
+                    let v = try? url.resourceValues(forKeys: Set(keys))
+                    return v?.volumeIsRootFileSystem != true && v?.volumeIsInternal != true && v?.volumeIsBrowsable != false
+                }
+        }.value
     }
 }
