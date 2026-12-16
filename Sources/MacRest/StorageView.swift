@@ -199,7 +199,7 @@ struct StorageView: View {
                 }
             }
             .formStyle(.grouped)
-            .confirmationDialog("Free up space now?", isPresented: $confirmPrune) {
+            .confirmationDialog("Free Up Space Now?", isPresented: $confirmPrune) {
                 Button("Free Up Space") { Task { await model.repoTask(.prune) } }
             } message: {
                 Text("This deletes stored data that no remaining backup uses. No backup is removed and nothing you can restore changes. It locks the storage while it runs: backups wait until it finishes, which can take a while when there is a lot stored.")

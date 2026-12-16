@@ -6,9 +6,14 @@ import SwiftUI
 /// Mocha in dark. Colour is reserved for something going wrong; a healthy
 /// reading is drawn in the system's own primary and secondary.
 enum Theme {
-    static let warning = dynamic(light: 0xFE640B, dark: 0xFAB387)
-    static let error = dynamic(light: 0xD20F39, dark: 0xF38BA8)
-    static let track = Color.primary.opacity(0.09)
+    /// Latte's peach is 3:1 on white, too faint for text: the light variant
+    /// is a darker orange (5.2:1). Increase Contrast darkens or lightens both.
+    static let warning = dynamic(light: 0xC2410C, dark: 0xFAB387, lightHigh: 0x9A3412, darkHigh: 0xFDD0A8)
+    static let error = dynamic(light: 0xD20F39, dark: 0xF38BA8, lightHigh: 0xA00B2B, darkHigh: 0xF8B4C6)
+    /// Empty bar and tile fills: stronger under Increase Contrast, where the
+    /// usual 9% all but disappears.
+    static let track = adaptive(light: .labelColor.withAlphaComponent(0.09), dark: .labelColor.withAlphaComponent(0.09),
+                                lightHigh: .labelColor.withAlphaComponent(0.22), darkHigh: .labelColor.withAlphaComponent(0.22))
 
     static func color(_ severity: Severity) -> Color {
         switch severity {
@@ -23,9 +28,21 @@ enum Theme {
         severity == .ok ? .secondary : color(severity)
     }
 
-    private static func dynamic(light: UInt32, dark: UInt32) -> Color {
+    private static func dynamic(light: UInt32, dark: UInt32, lightHigh: UInt32, darkHigh: UInt32) -> Color {
+        adaptive(light: NSColor(hex: light), dark: NSColor(hex: dark), lightHigh: NSColor(hex: lightHigh), darkHigh: NSColor(hex: darkHigh))
+    }
+
+    /// The one place that tells light, dark and their Increase Contrast forms
+    /// apart. The four colours are built once; resolving only picks one.
+    private static func adaptive(light: NSColor, dark: NSColor, lightHigh: NSColor, darkHigh: NSColor) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(hex: dark) : NSColor(hex: light)
+            switch appearance.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua,
+                                               .accessibilityHighContrastDarkAqua]) {
+            case .darkAqua: dark
+            case .accessibilityHighContrastDarkAqua: darkHigh
+            case .accessibilityHighContrastAqua: lightHigh
+            default: light
+            }
         })
     }
 }

@@ -92,6 +92,7 @@ struct OverviewCard: View {
                         Text(report.title)
                             .font(.title3.weight(.semibold))
                             .foregroundStyle(Theme.color(report.severity))
+                            .accessibilityAddTraits(.isHeader)
                         Text(report.subtitle).foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -140,6 +141,7 @@ struct StaleLockRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("Old backups are not being removed")
                     .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
                 Text("Cleanup failed after \(all ? "every backup in the log (\(count))" : "the last \(Format.plural(count, "backup"))"): a lock left behind by an earlier run. Backups still run, but the storage keeps growing.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -204,13 +206,16 @@ struct FlowRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
+            // A plain button, not a tap gesture: Tab and Full Keyboard Access
+            // reach it, and Space expands it.
+            Button(action: toggle) { HStack(alignment: .firstTextBaseline, spacing: 10) {
                 // The row's colour is the operation's own outcome. A step that
                 // failed alongside it (retention after a good backup) gets a
                 // tag, not a red row: the backup itself is safe.
                 Image(systemName: op.kind.symbol)
                     .frame(width: 20)
                     .foregroundStyle(Theme.tint(op.outcome.severity))
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Text(op.kind.title).fontWeight(.medium)
@@ -225,6 +230,7 @@ struct FlowRow: View {
                     if let line = detail { Text(line).font(.callout).foregroundStyle(.secondary) }
                     if let reason = op.reason {
                         Text(reason).font(.callout).foregroundStyle(Theme.color(op.outcome.severity)).lineLimit(2)
+                            .help(reason)
                     }
                 }
                 Spacer()
@@ -236,12 +242,14 @@ struct FlowRow: View {
                     .frame(width: 52, alignment: .trailing)
                 Chevron(expanded: expanded)
             }
-            .contentShape(Rectangle())
-            .onTapGesture(perform: toggle)
+            .contentShape(Rectangle()) }
+            .buttonStyle(.plain)
             .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isButton)
             .accessibilityValue(expanded ? "Expanded" : "Collapsed")
-            .accessibilityAction { toggle() }
+            .contextMenu {
+                if op.hasLog { Button("Show Log") { showLog(op) } }
+                if let id = op.snapshotID { Button("Copy Backup ID") { Pasteboard.copy(id) } }
+            }
 
             if expanded {
                 VStack(alignment: .leading, spacing: 4) {
@@ -253,13 +261,14 @@ struct FlowRow: View {
                     ForEach(flow.steps) { step in
                         HStack {
                             Image(systemName: step.kind.symbol).frame(width: 16).foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
                             Text(step.kind.title)
                             Text(step.outcome.label).foregroundStyle(Theme.color(step.outcome.severity))
                             if let reason = step.reason {
                                 Text(reason).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail).help(reason)
                             }
                             Spacer()
-                            if step.logref != nil || step.message != nil {
+                            if step.hasLog {
                                 Button("Log") { showLog(step) }.controlSize(.small)
                             }
                         }

@@ -24,6 +24,8 @@ struct BrowseView: View {
     @ViewState private var revealedHidden: String?
     @ViewState private var spaceKey = SpaceKeyMonitor()
     @FocusState private var listFocused: Bool
+    /// Click a column header to sort by it, again to reverse, as in Finder.
+    @ViewState private var order = [KeyPathComparator(\SnapshotEntry.name, comparator: .localizedStandard)]
 
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespaces) }
 
@@ -31,7 +33,8 @@ struct BrowseView: View {
         let visible = showsHidden ? model.entries
             : model.entries.filter { !$0.name.hasPrefix(".") || $0.path == revealedHidden }
         let q = trimmedQuery
-        return q.isEmpty ? visible : visible.filter { $0.name.localizedCaseInsensitiveContains(q) }
+        let matching = q.isEmpty ? visible : visible.filter { $0.name.localizedCaseInsensitiveContains(q) }
+        return Snapshots.ordered(matching, by: order.first)
     }
 
     /// The search results are on screen rather than the folder.
@@ -94,12 +97,14 @@ struct BrowseView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Button { step(older: true) } label: { Image(systemName: "chevron.backward") }
-                    .help("Older backup")
+                    .help("Show this folder in the older backup (⌥⌘←)")
                     .accessibilityLabel("Older Backup")
+                    .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
                     .disabled(index.map { $0 >= model.snapshots.count - 1 } ?? true)
                 Button { step(older: false) } label: { Image(systemName: "chevron.forward") }
-                    .help("Newer backup")
+                    .help("Show this folder in the newer backup (⌥⌘→)")
                     .accessibilityLabel("Newer Backup")
+                    .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
                     .disabled(index.map { $0 == 0 } ?? true)
                 if let s = model.selectedSnapshot {
                     Text(s.time.activityLabel).font(.headline)
@@ -112,7 +117,7 @@ struct BrowseView: View {
                 HStack(spacing: 2) {
                     let crumbs = Snapshots.breadcrumb(model.folder ?? model.snapshotRoot, root: model.snapshotRoot)
                     ForEach(Array(crumbs.enumerated()), id: \.offset) { i, path in
-                        if i > 0 { Image(systemName: "chevron.compact.right").foregroundStyle(.tertiary) }
+                        if i > 0 { Image(systemName: "chevron.compact.right").foregroundStyle(.tertiary).accessibilityHidden(true) }
                         Button((path as NSString).lastPathComponent) { model.open(path) }
                             .buttonStyle(.borderless)
                             .fontWeight(i == crumbs.count - 1 ? .semibold : .regular)
@@ -165,19 +170,19 @@ struct BrowseView: View {
             ContentUnavailableView("Not in this backup", systemImage: "folder.badge.questionmark",
                                    description: Text("This folder did not exist, or was excluded, in the backup made \(model.selectedSnapshot?.time.inlineLabel ?? "then"). Pick another backup."))
         } else {
-            Table(shown, selection: $selection) {
-                TableColumn("Name") { e in
+            Table(shown, selection: $selection, sortOrder: $order) {
+                TableColumn("Name", value: \.name, comparator: .localizedStandard) { e in
                     Label {
-                        Text(e.name)
+                        Text(e.name).lineLimit(1).truncationMode(.middle).help(e.name)
                     } icon: {
                         Image(nsImage: Self.icon(for: e)).resizable().frame(width: 16, height: 16)
                     }
                 }
-                TableColumn("Size") { e in
+                TableColumn("Size", value: \.sizeKey) { e in
                     Text(e.isDirectory ? "--" : Format.size(e.size ?? 0)).foregroundStyle(.secondary).monospacedDigit()
                 }
                 .width(80)
-                TableColumn("Modified") { e in
+                TableColumn("Modified", value: \.modifiedKey) { e in
                     Text(e.modified.map { $0.activityLabel } ?? "").foregroundStyle(.secondary).monospacedDigit()
                 }
                 .width(170)
@@ -491,32 +496,42 @@ struct RestoreStatus: View {
         Activity.restore(into: target, in: flows.flatMap(\.steps))
     }
 
+    private var name: String { (target as NSString).lastPathComponent }
+
+    /// What the footer says, and what VoiceOver hears when it changes.
+    private var message: String {
+        switch op?.outcome {
+        case .success?: "Restored to " + name
+        // A finished restore with files it could not write; Activity lists them.
+        case .warning?: "Restored with warnings to " + name
+        case .cancelled?: "Restore cancelled"
+        case .failed?: op?.reason.map { "Restore failed: \($0)" } ?? "Restore failed. See Activity for details."
+        default: "Restoring \(name)…"
+        }
+    }
+
     var body: some View {
         HStack(spacing: 8) {
             switch op?.outcome {
             case .success, .warning:
-                // A warning is a finished restore with files it could not
-                // write; Activity lists them.
                 Image(systemName: op?.outcome == .warning ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                     .foregroundStyle(op?.outcome == .warning ? Theme.warning : .secondary)
-                Text((op?.outcome == .warning ? "Restored with warnings to " : "Restored to ") + (target as NSString).lastPathComponent)
-                    .lineLimit(1).truncationMode(.middle)
-                    .help(op?.reason ?? "")
-                Button("Show in Finder") {
-                    Finder.reveal(target)
-                }
+                Text(message).lineLimit(1).truncationMode(.middle).help(op?.reason ?? "")
+                Button("Show in Finder") { Finder.reveal(target) }
             case .cancelled:
                 Image(systemName: "xmark.circle").foregroundStyle(.secondary)
-                Text("Restore cancelled").foregroundStyle(.secondary)
+                Text(message).foregroundStyle(.secondary)
             case .failed:
                 Image(systemName: "xmark.octagon.fill").foregroundStyle(Theme.error)
-                Text(op?.reason.map { "Restore failed: \($0)" } ?? "Restore failed. See Activity for details.")
-                    .foregroundStyle(Theme.error).lineLimit(1)
+                Text(message).foregroundStyle(Theme.error).lineLimit(1).help(op?.reason ?? "")
             default:
                 ProgressView().controlSize(.small)
-                Text("Restoring \((target as NSString).lastPathComponent)…").lineLimit(1).truncationMode(.middle)
+                Text(message).lineLimit(1).truncationMode(.middle)
             }
+        }
+        // The result arrives on its own: say it to VoiceOver too.
+        .onChange(of: op?.outcome) { _, outcome in
+            if outcome == .success || outcome == .warning || outcome == .failed { Announce.post(message) }
         }
     }
 }
-

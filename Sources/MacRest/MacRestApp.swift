@@ -17,14 +17,7 @@ struct MacRestApp: App {
         }
         .defaultSize(width: 980, height: 660)
         .defaultLaunchBehavior(AppDelegate.opensWindowAtLaunch ? .presented : .suppressed)
-        .commands {
-            CommandGroup(replacing: .appInfo) {
-                Button("About MacRest") { About.show() }
-            }
-            CommandGroup(replacing: .help) {
-                Button("MacRest on GitHub") { NSWorkspace.shared.open(Links.project) }
-            }
-        }
+        .commands { MacRestCommands() }
 
         MenuBarExtra(isInserted: $showsMenuBarItem) {
             MenuPanel(model: AppModel.shared)
@@ -85,8 +78,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor static func registerLoginItemOnce() {
         let key = "loginItemRegistered"
         guard !UserDefaults.standard.bool(forKey: key) else { return }
+        // Only an installed copy: a dev bundle in /tmp or a copy run from
+        // the disk image shares the defaults, and registering it would keep
+        // the installed app from ever registering.
+        let path = Bundle.main.bundlePath
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        guard path.hasPrefix("/Applications/") || path.hasPrefix(home + "/Applications/") else { return }
         try? SMAppService.mainApp.register()
-        UserDefaults.standard.set(true, forKey: key)
+        // Counted as done only once macOS took it (or holds it for approval).
+        let status = SMAppService.mainApp.status
+        if status == .enabled || status == .requiresApproval { UserDefaults.standard.set(true, forKey: key) }
     }
 
     @MainActor static var opensAtLogin: Bool {
@@ -125,6 +126,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// be left to reach the app by, and it sends no notifications.
     @MainActor func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         !Self.showsMenuBarItem
+    }
+
+    /// Quitting (or closing the window, without the menu bar icon) with
+    /// unsaved schedule, folder or storage edits asks first: they live only
+    /// in this process and would be gone.
+    @MainActor func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let model = AppModel.shared
+        guard model.isDirty else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = "Save Changes Before Quitting?"
+        alert.informativeText = model.problems.isEmpty
+            ? "Your changes to the backup settings are not saved yet."
+            : "Your changes to the backup settings are not saved, and cannot be until this is fixed: "
+                + model.problems.joined(separator: " ")
+        let save = alert.addButton(withTitle: "Save")
+        save.isEnabled = model.problems.isEmpty
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Don't Save").hasDestructiveAction = true
+        NSApp.activate()
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            Task { @MainActor in
+                await model.save()
+                // A rejected save cancels the quit, and says why: without the
+                // menu bar icon the window that shows errors is already closed.
+                if model.isDirty {
+                    let failed = NSAlert()
+                    failed.messageText = "Unable to Save Changes"
+                    failed.informativeText = model.actionError ?? "The backup engine did not take the changes."
+                    failed.runModal()
+                    model.windowRequests += 1
+                }
+                sender.reply(toApplicationShouldTerminate: !model.isDirty)
+            }
+            return .terminateLater
+        case .alertThirdButtonReturn:
+            return .terminateNow
+        default:
+            return .terminateCancel
+        }
     }
 }
 
@@ -200,7 +241,7 @@ struct MenuPanel: View {
                               text: "A leftover lock is stopping old backups from being removed.",
                               button: model.unlocking ? "Unlocking…" : "Unlock", disabled: model.unlocking) { Task { await model.unlock() } }
                 } else if let notice = model.notice {
-                    NoticeRow(symbol: "checkmark.circle", tint: .secondary, text: notice, button: "OK") { model.dismissNotice() }
+                    NoticeRow(symbol: "checkmark.circle", tint: .secondary, text: notice, button: "Dismiss") { model.dismissNotice() }
                 } else if let skipped = model.overview?.privateFoldersSkipped, skipped > 0 {
                     FullDiskAccessRow(skipped: skipped)
                 } else if let o = model.overview, !o.failingMaintenance.isEmpty {
@@ -215,7 +256,7 @@ struct MenuPanel: View {
                 Button { Task { await model.backupNow() } } label: {
                     Label("Back Up Now", systemImage: "arrow.clockwise.icloud").frame(maxWidth: .infinity)
                 }
-                .disabled(model.runningBackup != nil || model.isBusy(.backup) || model.savedPlan == nil)
+                .disabled(!model.canBackUp)
                 Button { open(.browse) } label: {
                     Label("Restore…", systemImage: "clock.arrow.trianglehead.counterclockwise.rotate.90").frame(maxWidth: .infinity)
                 }
@@ -248,6 +289,8 @@ struct MenuPanel: View {
         }
         .padding(14)
         .frame(width: 330)
+        .onAppear { model.panelVisible = true }
+        .onDisappear { model.panelVisible = false }
     }
 
     private var engineText: String? {

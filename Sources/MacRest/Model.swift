@@ -28,7 +28,11 @@ enum Pane: String, CaseIterable, Identifiable {
 final class AppModel {
     static let shared = AppModel()
 
-    var pane: Pane? = .activity
+    /// Kept across launches: the window reopens where it was left.
+    var pane: Pane? = Pane(rawValue: UserDefaults.standard.string(forKey: paneKey) ?? "") ?? .activity {
+        didSet { UserDefaults.standard.set(pane?.rawValue, forKey: Self.paneKey) }
+    }
+    private static let paneKey = "pane"
 
     /// The whole document, as Backrest last returned it.
     private(set) var config: JSONValue?
@@ -42,7 +46,9 @@ final class AppModel {
     private(set) var overview: Overview?
     private(set) var stats: (BackrestOperation.Stats, Date)?
     private(set) var loadError: String?
-    private(set) var actionError: String?
+    private(set) var actionError: String? {
+        didSet { if let actionError, actionError != oldValue { Announce.post(actionError) } }
+    }
     private(set) var saving = false
     private(set) var loadedOnce = false
     /// What was just sent: the poll runs fast until the oplog shows it, or
@@ -65,6 +71,19 @@ final class AppModel {
         }
     }
 
+    /// The menu bar panel is open: it shows progress too, and should not
+    /// show a reading up to a minute old.
+    var panelVisible = false {
+        didSet {
+            panelOpenedAt = panelVisible ? Date() : nil
+            if panelVisible, !oldValue { wake() }
+        }
+    }
+    /// A panel close SwiftUI failed to report would otherwise keep 2 s reads
+    /// going for hours: an open panel counts for 10 minutes at most.
+    @ObservationIgnored private var panelOpenedAt: Date?
+    private var panelSeen: Bool { panelOpenedAt.map { Date().timeIntervalSince($0) < 600 } ?? false }
+
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var sleeper: Task<Void, Never>?
 
@@ -74,6 +93,8 @@ final class AppModel {
     var problems: [String] { (plan?.problems ?? []) + (repo?.problems ?? []) }
     var runningBackup: ActivityFlow? { flows.first { $0.isActive && $0.primary.kind == .backup } }
     var runningAnything: Bool { flows.contains { $0.isActive } }
+    /// One rule for the toolbar, the Backup menu and the panel.
+    var canBackUp: Bool { savedPlan != nil && runningBackup == nil && !isBusy(.backup) }
 
     // MARK: Polling
 
@@ -84,8 +105,13 @@ final class AppModel {
         loop = Task { [weak self] in
             await self?.reload()
             while !Task.isCancelled, let self {
-                let interval: Duration = runningAnything || starting || measuring ? .seconds(2) : windowVisible ? .seconds(15) : .seconds(60)
-                let nap = Task<Void, Never> { _ = try? await Task.sleep(for: interval) }
+                // Progress is only worth 2 s reads while someone can see it:
+                // with nothing open, a running backup is read every 30 s,
+                // enough for the menu bar glyph to follow.
+                let seen = windowVisible || panelSeen
+                let busy = runningAnything || starting || measuring
+                let interval: Duration = busy ? (seen ? .seconds(2) : .seconds(30)) : windowVisible ? .seconds(15) : .seconds(60)
+                let nap = Task<Void, Never> { _ = try? await Task.sleep(for: interval, tolerance: interval / 10) }
                 sleeper = nap
                 await nap.value
                 // A first config read that failed (engine still starting)
@@ -110,10 +136,21 @@ final class AppModel {
         loadedOnce = true
     }
 
-    func refreshActivity() async {
+    /// Bumped by each refresh: a slower, older read that lands after a newer
+    /// one is dropped instead of putting the pre-action state back.
+    @ObservationIgnored private var refreshGeneration = 0
+
+    /// Returns false when a newer refresh overtook this one and its result
+    /// was dropped.
+    @discardableResult
+    func refreshActivity() async -> Bool {
+        refreshGeneration += 1
+        let generation = refreshGeneration
+        let read: Result<[BackrestOperation], Error>
+        do { read = .success(try await BackrestClient.operations(lastN: 400)) } catch { read = .failure(error) }
+        guard generation == refreshGeneration else { return false }
         do {
-            let ops = try await BackrestClient.operations(lastN: 400)
-                .filter { !Lookups.isLookup($0, previewRoot: QuickLookCache.root.path) }
+            let ops = try read.get().filter { !Lookups.isLookup($0, previewRoot: QuickLookCache.root.path) }
             let now = Date()
             let grouped = Activity.flows(ops, now: now)
             flows = grouped.flows
@@ -150,6 +187,7 @@ final class AppModel {
             loadError = error.localizedDescription
             overview = nil
         }
+        return true
     }
 
     // MARK: Config
@@ -266,6 +304,11 @@ final class AppModel {
 
     // MARK: Actions
 
+    func restartEngine() async {
+        await EngineService.shared.restart()
+        await reload()
+    }
+
     func backupNow() async {
         guard let id = savedPlan?.id else { return }
         await perform(.backup) { try await BackrestClient.backup(plan: id) }
@@ -333,7 +376,9 @@ final class AppModel {
     /// When Unlock last succeeded, kept across launches.
     private(set) var unlockedAt: Date? = UserDefaults.standard.object(forKey: "unlockedAt") as? Date
     /// A confirmation to show once, then dismiss.
-    private(set) var notice: String?
+    private(set) var notice: String? {
+        didSet { if let notice, notice != oldValue { Announce.post(notice) } }
+    }
 
     func dismissNotice() { notice = nil }
 
@@ -353,7 +398,8 @@ final class AppModel {
         }
         unlockedAt = Date()
         UserDefaults.standard.set(unlockedAt, forKey: "unlockedAt")
-        await refreshActivity()
+        // The notice names the next run: read it from a refresh that landed.
+        if !(await refreshActivity()) { await refreshActivity() }
         let next = Activity.next(.backup, in: scheduled)
         notice = "Unlocked. Cleanup, space recovery and verification can run again; cleanup next runs after the backup"
             + (next.map { " \($0.inlineLabel)" } ?? "") + "."
@@ -600,15 +646,13 @@ final class AppModel {
                 // waits for that to end, so the wait slows down until it runs,
                 // and gives up after a minute of waiting: a backup can take hours.
                 var wait = 0.5
-                let queuedSince = Date()
+                // Only time spent waiting counts: once the restore runs, a
+                // large file may take longer than a minute and still arrive.
+                var queuedSince: Date? = Date()
                 while true {
                     try await Task.sleep(for: .seconds(wait))
                     let op = try await BackrestClient.operation(id: id)
                     wait = op?.outcome == .running ? 0.5 : min(wait * 2, 4)
-                    if op?.outcome != .running, op?.outcome != .success, Date().timeIntervalSince(queuedSince) > 60 {
-                        try? await BackrestClient.cancel(operation: id)
-                        throw Failure("The backup engine is busy with another task, so \u{201C}\(entry.name)\u{201D} cannot be previewed yet. Try again when it finishes.")
-                    }
                     switch op?.outcome {
                     case .success?:
                         let url = URL(fileURLWithPath: target).appending(path: entry.name)
@@ -617,8 +661,16 @@ final class AppModel {
                         return
                     case .failed?, .cancelled?, .warning?:
                         throw Failure("Could not preview \u{201C}\(entry.name)\u{201D}: \(op?.reason ?? "the restore failed").")
+                    case .running?:
+                        queuedSince = nil
                     default:
-                        continue
+                        // Waiting again, or gone from the oplog after running:
+                        // the minute counts from here, so the wait always ends.
+                        if queuedSince == nil { queuedSince = Date() }
+                        if let since = queuedSince, Date().timeIntervalSince(since) > 60 {
+                            try? await BackrestClient.cancel(operation: id)
+                            throw Failure("The backup engine is busy with another task, so \u{201C}\(entry.name)\u{201D} cannot be previewed yet. Try again when it finishes.")
+                        }
                     }
                 }
             } catch {

@@ -200,6 +200,7 @@ struct Chevron: View {
             .rotationEffect(.degrees(expanded ? 90 : 0))
             .foregroundStyle(.secondary)
             .frame(width: 18, height: 18)
+            .accessibilityHidden(true)
     }
 }
 
@@ -223,10 +224,14 @@ struct DaysChart: View {
                         .onHover { inside in
                             if inside { hovered = day.start } else if hovered == day.start { hovered = nil }
                         }
+                        // Hover is the mouse's way in; VoiceOver reads each day.
+                        .accessibilityElement()
+                        .accessibilityLabel(Format.date(day.start, "EEEE d MMMM"))
+                        .accessibilityValue(day.summary)
                 }
             }
             .frame(height: height)
-            .accessibilityElement(children: .ignore)
+            .accessibilityElement(children: .contain)
             .accessibilityLabel("Last \(Overview.windowDays) days: \(overview.summary)")
             Group {
                 if let day = overview.days.first(where: { $0.start == hovered }) {

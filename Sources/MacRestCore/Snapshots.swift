@@ -32,6 +32,9 @@ public struct SnapshotEntry: Decodable, Sendable, Identifiable, Equatable, Hasha
 
     public var id: String { path }
     public var isDirectory: Bool { type == "dir" }
+    /// Sort keys for the file table: folders have no size and sort first.
+    public var sizeKey: Int64 { isDirectory ? -1 : size ?? 0 }
+    public var modifiedKey: Date { modified ?? .distantPast }
 
     enum CodingKeys: String, CodingKey { case name, type, path, size, mtime }
 
@@ -111,6 +114,15 @@ public enum Snapshots {
 
     /// The folders from the snapshot root down to `path`, for a breadcrumb:
     /// "/Users/alex/dev" under root "/Users/alex" gives ["/Users/alex", "/Users/alex/dev"].
+    /// A folder listing in the order of the clicked column, folders on top
+    /// whichever column and direction, as Finder can keep them.
+    public static func ordered(_ entries: [SnapshotEntry], by order: KeyPathComparator<SnapshotEntry>?) -> [SnapshotEntry] {
+        guard let order else { return entries }
+        return entries.sorted { a, b in
+            a.isDirectory != b.isDirectory ? a.isDirectory : order.compare(a, b) == .orderedAscending
+        }
+    }
+
     public static func breadcrumb(_ path: String, root: String) -> [String] {
         let under = root.hasSuffix("/") ? root : root + "/"
         guard path == root || path.hasPrefix(under) else { return [root] }
