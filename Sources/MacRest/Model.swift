@@ -385,15 +385,23 @@ final class AppModel {
     private(set) var unlocking = false
 
     func unlock() async {
+        guard !unlocking else { return }
         unlocking = true
         defer { unlocking = false }
+        await removeLeftoverLocks(fromNowOn: false)
+    }
+
+    /// `fromNowOn`: clearing leftover locks automatically was just turned
+    /// on, which the notice says.
+    private func removeLeftoverLocks(fromNowOn: Bool) async {
         let blocked = Activity.blockedByLock(flows, unlockedAt: unlockedAt)
         await repoTask(.unlock)
         guard actionError == nil else { return }
+        let later = fromNowOn ? " From now on, the backup engine clears leftover locks on its own before each run." : ""
         // Nothing was failing on a lock: keep the earlier failures as they
         // are rather than grey them as "before unlock".
         guard blocked else {
-            notice = "Unlocked. No leftover lock was blocking maintenance, so nothing else changes."
+            notice = "Unlocked. No leftover lock was blocking maintenance, so nothing else changes." + later
             return
         }
         unlockedAt = Date()
@@ -402,7 +410,36 @@ final class AppModel {
         if !(await refreshActivity()) { await refreshActivity() }
         let next = Activity.next(.backup, in: scheduled)
         notice = "Unlocked. Cleanup, space recovery and verification can run again; cleanup next runs after the backup"
-            + (next.map { " \($0.inlineLabel)" } ?? "") + "."
+            + (next.map { " \($0.inlineLabel)" } ?? "") + "." + later
+    }
+
+    /// The storage does not clear leftover locks on its own, so the
+    /// leftover-lock warning also offers to (Always Unlock): a storage set up
+    /// without it (a Homebrew Backrest taken over) collects one after every
+    /// backup cut off by sleep or a lost connection, and cleanup stays
+    /// blocked until someone clicks Unlock.
+    var locksStayUntilUnlocked: Bool { savedRepo?.autoUnlock == false }
+
+    /// Turns on `autoUnlock` for the storage, writing that one key (edits
+    /// pending in the Storage pane stay edits), then removes the lock now
+    /// rather than at the next run.
+    func unlockFromNowOn() async {
+        guard !unlocking else { return }
+        unlocking = true
+        defer { unlocking = false }
+        let base = savedSettings
+        do {
+            // A fresh read: the modno on hand may be behind a change made
+            // since, and the save would be refused. Already on (the web UI):
+            // adopting it is all there is to do.
+            var config = try await BackrestClient.getConfig()
+            if let on = BackrestConfig.enablingAutoUnlock(config) { config = try await BackrestClient.setConfig(on) }
+            adopt(config, rebasingOn: base)
+        } catch {
+            actionError = "Could not turn on clearing leftover locks automatically: \(error.localizedDescription)"
+            return
+        }
+        await removeLeftoverLocks(fromNowOn: true)
     }
 
     /// Retention, prune and check all need an exclusive lock, so a lock left
