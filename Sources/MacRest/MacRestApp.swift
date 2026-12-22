@@ -238,8 +238,12 @@ struct MenuPanel: View {
                     NoticeRow(symbol: "xmark.octagon.fill", tint: Theme.error, text: error, button: "Dismiss") { model.dismissError() }
                 } else if model.staleLock != nil {
                     NoticeRow(symbol: "lock.trianglebadge.exclamationmark", tint: Theme.error,
-                              text: "A leftover lock is stopping old backups from being removed.",
-                              button: model.unlocking ? "Unlocking…" : "Unlock", disabled: model.unlocking) { Task { await model.unlock() } }
+                              text: "A leftover lock is stopping old backups from being removed."
+                                  + (model.locksStayUntilUnlocked ? " Always Unlock also clears the next ones on its own." : ""),
+                              button: model.unlocking ? "Unlocking…" : "Unlock", disabled: model.unlocking,
+                              alternative: model.locksStayUntilUnlocked ? ("Always Unlock", { Task { await model.unlockFromNowOn() } }) : nil) {
+                        Task { await model.unlock() }
+                    }
                 } else if let notice = model.notice {
                     NoticeRow(symbol: "checkmark.circle", tint: .secondary, text: notice, button: "Dismiss") { model.dismissNotice() }
                 } else if let skipped = model.overview?.privateFoldersSkipped, skipped > 0 {

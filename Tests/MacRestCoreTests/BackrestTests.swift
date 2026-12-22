@@ -109,6 +109,23 @@ import Testing
         #expect(out["modno"] == c["modno"])
     }
 
+    @Test func enablingAutoUnlockTouchesOnlyThatKey() throws {
+        let c = try config()
+        let on = try #require(BackrestConfig.enablingAutoUnlock(c))
+        var expected = c
+        var repos = try #require(c["repos"]?.array)
+        repos[0]["autoUnlock"] = .bool(true)
+        expected["repos"] = .array(repos)
+        #expect(on == expected)
+        #expect(BackrestConfig.read(on)?.1.autoUnlock == true)
+        // Already on: nothing to write.
+        #expect(BackrestConfig.enablingAutoUnlock(on) == nil)
+        // No plan: nothing to turn on.
+        var noPlan = c
+        noPlan["plans"] = .array([])
+        #expect(BackrestConfig.enablingAutoUnlock(noPlan) == nil)
+    }
+
     @Test func problems() throws {
         var (plan, _) = try #require(BackrestConfig.read(try config()))
         #expect(plan.problems.isEmpty)

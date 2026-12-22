@@ -31,7 +31,10 @@ struct ActivityView: View {
             }
             if let lock = model.staleLock {
                 SwiftUI.Section {
-                    StaleLockRow(count: lock.failedRuns, all: lock.coversWholeLog, reason: lock.reason, unlocking: model.unlocking) { Task { await model.unlock() } }
+                    StaleLockRow(count: lock.failedRuns, all: lock.coversWholeLog, reason: lock.reason, unlocking: model.unlocking,
+                                 always: model.locksStayUntilUnlocked ? { Task { await model.unlockFromNowOn() } } : nil) {
+                        Task { await model.unlock() }
+                    }
                 }
             }
             if let skipped = model.overview?.privateFoldersSkipped, skipped > 0 {
@@ -131,6 +134,8 @@ struct StaleLockRow: View {
     let all: Bool
     let reason: String
     let unlocking: Bool
+    /// Offered while the storage does not clear leftover locks on its own.
+    let always: (() -> Void)?
     let unlock: () -> Void
 
     var body: some View {
@@ -146,13 +151,23 @@ struct StaleLockRow: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("Unlock removes only locks that are provably left over, never one in use.")
+                Text("Unlock removes only locks that are provably left over, never one in use."
+                     + (always == nil ? "" : " Always Unlock also clears the next ones on its own, which is safe while this Mac is the only one backing up to this storage."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .help(reason)
             Spacer()
-            Button(unlocking ? "Unlocking…" : "Unlock", action: unlock).buttonStyle(.borderedProminent).disabled(unlocking)
+            Group {
+                if let always {
+                    ButtonStack(first: (unlocking ? "Unlocking…" : "Unlock", unlock), second: ("Always Unlock", always),
+                                prominent: true, spacing: 6)
+                } else {
+                    Button(unlocking ? "Unlocking…" : "Unlock", action: unlock).buttonStyle(.borderedProminent)
+                }
+            }
+            .disabled(unlocking)
         }
         .padding(.vertical, 6)
     }

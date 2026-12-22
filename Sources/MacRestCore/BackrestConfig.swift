@@ -269,6 +269,16 @@ public enum BackrestConfig {
         }
         return config
     }
+
+    /// `config` with Backrest clearing leftover locks on its own before each
+    /// run (`autoUnlock`) on the plan's storage, nothing else changed. nil
+    /// when it already does, or when there is no plan.
+    public static func enablingAutoUnlock(_ config: JSONValue) -> JSONValue? {
+        guard let (plan, repo) = read(config), !repo.autoUnlock else { return nil }
+        var on = repo
+        on.autoUnlock = true
+        return applied(plan, on, to: config)
+    }
 }
 
 /// One stretch of the retention timeline: how far back a bucket reaches past

@@ -319,6 +319,8 @@ struct NoticeRow: View {
     let text: String
     let button: String
     var disabled = false
+    /// A second choice, stacked under the first.
+    var alternative: (title: String, action: () -> Void)?
     let action: () -> Void
 
     var body: some View {
@@ -327,8 +329,30 @@ struct NoticeRow: View {
             Text(text)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Button(button, action: action).disabled(disabled)
+            if let alternative {
+                ButtonStack(first: (button, action), second: alternative).disabled(disabled)
+            } else {
+                Button(button, action: action).disabled(disabled)
+            }
         }
+    }
+}
+
+/// Two choices stacked, the same width, the first one drawn as the default
+/// when `prominent`.
+struct ButtonStack: View {
+    let first: (title: String, action: () -> Void)
+    let second: (title: String, action: () -> Void)
+    var prominent = false
+    var spacing: CGFloat = 4
+
+    var body: some View {
+        VStack(spacing: spacing) {
+            let top = Button(action: first.action) { Text(first.title).frame(maxWidth: .infinity) }
+            if prominent { top.buttonStyle(.borderedProminent) } else { top }
+            Button(action: second.action) { Text(second.title).frame(maxWidth: .infinity) }
+        }
+        .fixedSize()
     }
 }
 
