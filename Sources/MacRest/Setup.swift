@@ -28,6 +28,14 @@ struct EngineGate: View {
             } actions: {
                 Button("Try Again") { Task { await engine.ensure(); await model.reload() } }
             }
+        case .locked:
+            ContentUnavailableView {
+                Label("MacRest cannot sign in to the backup engine", systemImage: "lock")
+            } description: {
+                Text("Its login was changed or lost. Scheduled backups still run. Resetting gives MacRest a new login and restarts the engine, which stops a backup in progress; your backups and settings are not touched.")
+            } actions: {
+                Button("Reset Login") { Task { await engine.resetLogin(); await model.reload() } }
+            }
         case .running, .external:
             SetupView(model: model)
         }

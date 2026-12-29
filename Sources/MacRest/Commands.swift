@@ -66,6 +66,10 @@ struct EngineMenuItems: View {
         Button("Restart Backup Engine") { Task { await model.restartEngine() } }
             .disabled(!EngineService.shared.canRestart)
         Button("Open Backrest Web Interface") { NSWorkspace.shared.open(Links.backrestWeb) }
+        // The web interface asks for it.
+        if let login = LoginStore.current {
+            Button("Copy Web Interface Password (User: \(EngineLogin.user))") { Pasteboard.copy(login.password, secret: true) }
+        }
     }
 }
 

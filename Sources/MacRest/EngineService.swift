@@ -26,6 +26,10 @@ final class EngineService {
         /// Answering, but started by something else (Homebrew).
         case external(label: String?)
         case installing(String)
+        /// Ours, answering, but it refuses MacRest's login: the file holding
+        /// it is gone, or someone changed the login in the web interface.
+        /// Scheduled backups still run.
+        case locked
         case failed(String)
     }
 
@@ -74,7 +78,7 @@ final class EngineService {
                     // MacRest: same folders, rewritten agent, restarted.
                     await install()
                 } else {
-                    state = .running
+                    await settle()
                     // A start that once outlasted install's wait left these.
                     Self.removeOldVersions(keeping: (paths.binary as NSString).deletingLastPathComponent)
                 }
@@ -90,7 +94,7 @@ final class EngineService {
         // mid-backup, when it is just slow). Give it the time to come up.
         if ours, FileManager.default.isExecutableFile(atPath: paths.binary), !agentIsStale {
             state = .installing("Starting the backup engine…")
-            if await waitFor(answering: true) { state = .running; return }
+            if await waitFor(answering: true) { await settle(); return }
         }
         await install()
     }
@@ -122,7 +126,7 @@ final class EngineService {
     var canRestart: Bool {
         guard !Links.usesExternalBackrest else { return false }
         switch state {
-        case .running, .failed: return true
+        case .running, .failed, .locked: return true
         case .checking, .external, .installing: return false
         }
     }
@@ -147,7 +151,7 @@ final class EngineService {
                 // An update that could not be fetched (offline) leaves the
                 // current engine running: it still backs up, and the update
                 // is tried again at the next launch.
-                state = await answers() ? .running : .failed(error.localizedDescription)
+                if await answers() { await settle() } else { state = .failed(error.localizedDescription) }
                 return
             }
         }
@@ -216,6 +220,11 @@ final class EngineService {
         }
         try EngineAgent.plistData(paths).write(to: URL(fileURLWithPath: agentPlist), options: .atomic)
         // Reload so a changed binary path or environment takes effect.
+        await unloadAgent()
+        try await loadAgent()
+    }
+
+    private func unloadAgent() async {
         // bootout returns before the engine has exited, and a bootstrap until
         // then fails with "Input/output error", leaving nothing running.
         if await isLoaded(EngineAgent.label) {
@@ -223,6 +232,9 @@ final class EngineService {
             // launchd kills a service that takes over 20 s to exit.
             for _ in 0..<150 where await isLoaded(EngineAgent.label) { try? await Task.sleep(for: .milliseconds(200)) }
         }
+    }
+
+    private func loadAgent() async throws {
         guard await Self.run("/bin/launchctl", ["bootstrap", "gui/\(uid)", agentPlist]) == 0 else {
             throw Failure("macOS would not start the backup engine. Check that MacRest is allowed in System Settings > General > Login Items.")
         }
@@ -240,7 +252,7 @@ final class EngineService {
     @discardableResult
     private func startedOrFailed() async -> Bool {
         let up = await waitFor(answering: true)
-        state = up ? .running : .failed("The backup engine did not start. Its log is at \(paths.log).")
+        if up { await settle() } else { state = .failed("The backup engine did not start. Its log is at \(paths.log).") }
         return up
     }
 
@@ -248,17 +260,70 @@ final class EngineService {
     /// than `waitFor` allows was marked failed: it runs after all. Ours only,
     /// since a takeover fails because another Backrest answers.
     func answered() async {
-        guard case .failed = state, !Links.usesExternalBackrest, await isLoaded(EngineAgent.label),
-              case .failed = state else { return }
+        guard isDown, !Links.usesExternalBackrest, await isLoaded(EngineAgent.label), isDown else { return }
         state = .running
+    }
+
+    private var isDown: Bool {
+        switch state {
+        case .failed, .locked: true
+        default: false
+        }
+    }
+
+    // MARK: Login
+
+    /// Our engine is up: running, or locked when it refuses MacRest's login.
+    private func settle() async { state = await probe() == .refused ? .locked : .running }
+
+    /// A request was refused for its login. Only ours can be reset from here.
+    func refused() {
+        if state == .running, !Links.usesExternalBackrest { state = .locked }
+    }
+
+    /// Gives MacRest a new login by writing it to the stopped engine's config:
+    /// a running one takes changes only from someone signed in.
+    func resetLogin() async {
+        guard state == .locked else { return }
+        state = .installing("Resetting the backup engine's login…")
+        do {
+            let login = EngineLogin()
+            let hash = try await BackrestClient.hashPassword(login.password)
+            await unloadAgent()
+            // Whatever happens to the file, the engine comes back.
+            let written = Result {
+                let url = URL(fileURLWithPath: paths.config)
+                let config = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: url))
+                try LoginStore.save(login)
+                try PrivateFile.write(try JSONEncoder().encode(EngineLogin.enabled(config, hash: hash)), to: url)
+            }
+            try await loadAgent()
+            try written.get()
+            await startedOrFailed()
+        } catch {
+            log.error("login reset failed: \(error.localizedDescription, privacy: .public)")
+            state = .failed("The login could not be reset: \(error.localizedDescription)")
+        }
     }
 
     // MARK: Probes
 
     /// The dashboard rather than GetConfig: a liveness probe has no business
-    /// fetching the config, which carries the repository passwords.
-    private func answers() async -> Bool {
-        (try? await BackrestClient.call("GetSummaryDashboard", JSONValue.object([:]), timeout: 2)) != nil
+    /// fetching the config, which carries the repository passwords. Refusing
+    /// the login is answering.
+    private func answers() async -> Bool { await probe() != .down }
+
+    private enum Probe { case down, refused, ok }
+
+    private func probe() async -> Probe {
+        do {
+            _ = try await BackrestClient.call("GetSummaryDashboard", JSONValue.object([:]), timeout: 2)
+            return .ok
+        } catch is LoginRefused {
+            return .refused
+        } catch {
+            return .down
+        }
     }
 
     private func isLoaded(_ label: String) async -> Bool {

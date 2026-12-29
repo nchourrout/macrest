@@ -85,7 +85,7 @@ MacRest (SwiftUI) ──HTTP, localhost only──▶ Backrest (scheduler) ─�
 ```
 
 - **Backrest** runs as a per-user background service, listens on `127.0.0.1:9898` only, and keeps its usual folders: `~/.config/backrest` and `~/.local/share/backrest`.
-- **MacRest** is a client of Backrest's API, the one its web UI uses, which still works at http://localhost:9898 if you want it.
+- **MacRest** is a client of Backrest's API, the one its web UI uses, which still works at http://localhost:9898 if you want it. MacRest turns on Backrest's login so that no web page or other stray client can use the API; for the web interface, copy the password from the **…** menu (user `macrest`).
 - **Your backups are plain restic repositories.** If MacRest disappeared tomorrow, `restic -r <repository> restore` still gets everything back.
 
 ## Build from source

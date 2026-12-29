@@ -301,6 +301,7 @@ struct MenuPanel: View {
         switch EngineService.shared.state {
         case let .installing(step): step
         case let .failed(message): message
+        case .locked: "MacRest cannot sign in to the backup engine. Open MacRest to reset its login."
         default: nil
         }
     }

@@ -10,9 +10,15 @@ struct Failure: LocalizedError {
     var errorDescription: String? { message }
 }
 
+/// Backrest wants a login MacRest does not have.
+struct LoginRefused: LocalizedError {
+    var errorDescription: String? { "The backup engine did not accept MacRest's login." }
+}
+
 enum BackrestClient {
-    static func call(_ method: String, _ body: some Encodable, timeout: TimeInterval = 15) async throws -> Data {
-        var request = URLRequest(url: URL(string: "\(Links.backrestURL)/v1.Backrest/\(method)")!)
+    static func call(_ method: String, _ body: some Encodable, service: String = "Backrest",
+                     timeout: TimeInterval = 15) async throws -> Data {
+        var request = URLRequest(url: URL(string: "\(Links.backrestURL)/v1.\(service)/\(method)")!)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(body)
@@ -23,6 +29,8 @@ enum BackrestClient {
     /// Sends a request, mapping a dead engine, a timeout and a Connect error
     /// to the sentence to show.
     private static func send(_ request: URLRequest) async throws -> Data {
+        var request = request
+        if let login = LoginStore.current { request.setValue(login.header, forHTTPHeaderField: "Authorization") }
         let (data, response): (Data, URLResponse)
         do {
             (data, response) = try await URLSession.shared.data(for: request)
@@ -37,6 +45,7 @@ enum BackrestClient {
             throw Failure("The backup engine (Backrest) is not running. MacRest restarts it on its own; if this stays, use Restart Backup Engine in the … menu.")
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 401 { throw LoginRefused() }
         guard status == 200 else {
             // A Connect error is {"code": "...", "message": "..."}.
             let error = try? JSONDecoder().decode(JSONValue.self, from: data)
@@ -52,6 +61,15 @@ enum BackrestClient {
     /// Returns the config Backrest saved, with its new modno.
     static func setConfig(_ config: JSONValue) async throws -> JSONValue {
         try JSONDecoder().decode(JSONValue.self, from: try await call("SetConfig", config))
+    }
+
+    /// The bcrypt hash Backrest's config takes for a password. Answered
+    /// without a login, so a lost one can be replaced.
+    static func hashPassword(_ password: String) async throws -> String {
+        let v = try JSONDecoder().decode(JSONValue.self, from: try await call(
+            "HashPassword", JSONValue.object(["value": .string(password)]), service: "Authentication"))
+        guard let hash = v["value"]?.string, !hash.isEmpty else { throw Failure("The backup engine could not prepare a login.") }
+        return hash
     }
 
     static func operations(lastN: Int) async throws -> [BackrestOperation] {
