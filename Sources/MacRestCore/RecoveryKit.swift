@@ -11,6 +11,8 @@ public struct RecoveryKit: Sendable, Equatable {
     public struct Field: Sendable, Equatable {
         public var label: String
         public var value: String
+        /// The environment variable restic reads it from, for a credential.
+        public var variable: String?
     }
 
     public var machine: String
@@ -30,7 +32,7 @@ public struct RecoveryKit: Sendable, Equatable {
         else { return nil }
         let credentials = (repo["env"]?.strings ?? []).map { line in
             let (key, value) = Credential.split(line)
-            return Field(label: Credential.label(key), value: value)
+            return Field(label: Credential.label(key), value: value, variable: key)
         }
         return RecoveryKit(machine: config["instance"]?.string ?? "", storage: uri, password: password,
                            credentials: credentials, options: repo["flags"]?.strings ?? [])
@@ -60,14 +62,25 @@ public struct RecoveryKit: Sendable, Equatable {
     public var steps: [String] {
         var steps = [
             "Install MacRest on the new Mac and choose the same kind of storage.",
-            "Enter the storage address\(credentials.isEmpty ? "" : " and the credentials") above, then Check: MacRest finds the existing backups.",
+            "Enter the storage address\(credentials.isEmpty ? "" : " and the credentials") above, then Test Connection: MacRest finds the existing backups.",
             "Enter the password above and, to carry on this Mac's history, its name: \(machine.isEmpty ? "the name it had" : "\u{201C}\(machine)\u{201D}").",
         ]
         if !options.isEmpty {
-            steps.append("The options name files on this Mac, such as its ssh key. On another Mac, sign in to the server with your own ssh setup instead.")
+            steps.append("The options name files on this Mac, such as its ssh key. On another Mac, sign in to the server with your own ssh setup instead\(sshPort.map { ", on port \($0)" } ?? "").")
         }
-        steps.append("Without MacRest, the free restic tool opens them too: set the credentials above as environment variables, run restic -r \(storage) snapshots and enter the password.")
+        let variables = credentials.compactMap { c in c.variable.map { $0 == c.label ? $0 : "\($0) (\(c.label))" } }
+        let set = variables.isEmpty ? "" : "set the environment variables \(variables.joined(separator: ", ")) to the values above, "
+        let port = sshPort.map { " -o sftp.args='-p \($0)'" } ?? ""
+        steps.append("Without MacRest, the free restic tool opens them too: \(set)run restic -r \(StorageForm.shellQuoted(storage))\(port) snapshots and enter the password.")
         return steps.enumerated().map { "\($0.offset + 1). \($0.element)" }
+    }
+
+    /// The server's ssh port when it is not 22: the one option that is about
+    /// the server rather than this Mac (`StorageForm.flags` writes it).
+    private var sshPort: String? {
+        let text = options.joined(separator: " ")
+        guard text.contains("sftp.args"), let m = text.firstMatch(of: /\s-p (\d+)/) else { return nil }
+        return String(m.1)
     }
 
     /// The whole kit as plain text, for the clipboard or a password manager.

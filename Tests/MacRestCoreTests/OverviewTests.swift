@@ -176,7 +176,11 @@ import Testing
 
     @Test func decodesEntriesFoldersFirst() throws {
         let json = #"{"path":"/Users/alex","entries":[{"name":"alex","type":"dir","path":"/Users/alex","mtime":"2026-11-09T12:36:32.53385299+01:00"},{"name":"b.txt","type":"file","path":"/Users/alex/b.txt","size":"7","mtime":"2026-09-14T21:41:15.405851956+02:00"},{"name":"Zeta","type":"dir","path":"/Users/alex/Zeta"},{"name":"a.txt","type":"file","path":"/Users/alex/a.txt","size":"9","mtime":"2026-09-14T21:41:15Z"}]}"#
-        let e = try Snapshots.decodeEntries(Data(json.utf8), folder: "/Users/alex")
+        let e = try #require(try Snapshots.decodeEntries(Data(json.utf8), folder: "/Users/alex"))
+        // An empty folder lists itself; a folder the backup lacks lists nothing.
+        let empty = #"{"entries":[{"name":"e","type":"dir","path":"/e"}]}"#
+        #expect(try Snapshots.decodeEntries(Data(empty.utf8), folder: "/e") == [])
+        #expect(try Snapshots.decodeEntries(Data(#"{"path":"/e"}"#.utf8), folder: "/e") == nil)
         #expect(e.map(\.name) == ["Zeta", "a.txt", "b.txt"])
         #expect(e[2].size == 7)
         // Nanoseconds and a zone offset, read to the instant.

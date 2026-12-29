@@ -166,6 +166,18 @@ public struct BackrestOperation: Decodable, Sendable, Identifiable, Equatable {
         case operationRestore, operationStats, operationRunHook, operationRunCommand
     }
 
+    /// A run rebuilt from `RunHistory`.
+    init(id: Int64, kind: Kind, status: String, start: Date, end: Date?) {
+        self.id = id
+        self.kind = kind
+        self.status = status
+        self.start = start
+        self.end = end
+        flowID = id
+        planID = ""
+        repoID = ""
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         func int(_ key: CodingKeys) -> Int64? { (try? c.decode(LenientInt.self, forKey: key))?.value }

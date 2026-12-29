@@ -147,11 +147,16 @@ final class AppModel {
         refreshGeneration += 1
         let generation = refreshGeneration
         let read: Result<[BackrestOperation], Error>
-        do { read = .success(try await BackrestClient.operations(lastN: 400)) } catch { read = .failure(error) }
+        // The first read goes further back, for the history alone.
+        let deep = !historySeeded
+        do { read = .success(try await BackrestClient.operations(lastN: deep ? 5000 : Self.logLength)) } catch { read = .failure(error) }
         guard generation == refreshGeneration else { return false }
         do {
-            let ops = try read.get().filter { !Lookups.isLookup($0, previewRoot: QuickLookCache.root.path) }
+            let all = try read.get()
             let now = Date()
+            remember(all, now: now)
+            let ops = (deep ? Array(all.sorted { $0.id < $1.id }.suffix(Self.logLength)) : all)
+                .filter { !Lookups.isLookup($0, previewRoot: QuickLookCache.root.path) }
             let grouped = Activity.flows(ops, now: now)
             flows = grouped.flows
             scheduled = grouped.scheduled
@@ -173,7 +178,7 @@ final class AppModel {
                 measureError = nil
                 measureFailedAt = nil
             }
-            overview = Overview.make(flows: flows, scheduled: scheduled, now: now, unlockedAt: unlockedAt)
+            overview = Overview.make(flows: flows, scheduled: scheduled, now: now, unlockedAt: unlockedAt, history: history)
             // A backup or cleanup finished since the list was read: the
             // timeline and the search scope follow, once the whole flow
             // (backup, then its cleanup) is done and someone can see it.
@@ -183,11 +188,42 @@ final class AppModel {
             }
             sent.settle(ops, now: now)
             if loadError != nil, config != nil { loadError = nil }
+            await EngineService.shared.answered()
         } catch {
             loadError = error.localizedDescription
             overview = nil
         }
         return true
+    }
+
+    /// How much of the log Activity shows and each poll reads.
+    private static let logLength = 400
+
+    // MARK: History
+
+    /// Finished runs Backrest's log no longer holds, kept across launches.
+    private var history: RunHistory?
+    @ObservationIgnored private var historySeeded = false
+    private static let historyKey = "runHistory"
+
+    private func remember(_ ops: [BackrestOperation], now: Date) {
+        guard let uri = savedRepo?.uri else { return }
+        // A demo Backrest shares the defaults: its runs stay in memory.
+        let persists = !Links.usesExternalBackrest
+        if history == nil, persists, let data = UserDefaults.standard.data(forKey: Self.historyKey) {
+            history = try? JSONDecoder().decode(RunHistory.self, from: data)
+        }
+        var h = history.flatMap { $0.storage == uri ? $0 : nil } ?? RunHistory(storage: uri)
+        h.record(ops, now: now)
+        historySeeded = true
+        guard h != history else { return }
+        history = h
+        if persists, let data = try? JSONEncoder().encode(h) { UserDefaults.standard.set(data, forKey: Self.historyKey) }
+    }
+
+    /// The last finished run of a kind, remembered when the log dropped it.
+    func lastFinished(_ kind: BackrestOperation.Kind) -> BackrestOperation? {
+        Activity.lastFinished(kind, in: flows) ?? history?.lastFinished(kind)
     }
 
     // MARK: Config
@@ -749,8 +785,10 @@ final class AppModel {
                 let list = try await BackrestClient.files(repo: repo, snapshot: snapshot.id, path: path)
                 guard !Task.isCancelled else { return }
                 listings[key] = list
-                entries = list
-                folderMissing = false
+                entries = list ?? []
+                // An older backup from before the folder existed, say.
+                folderMissing = list == nil
+                if list == nil { highlight = nil }
                 browseError = nil
             } catch is CancellationError {
                 return
@@ -758,10 +796,8 @@ final class AppModel {
                 guard !Task.isCancelled else { return }
                 entries = []
                 highlight = nil
-                // A path this snapshot does not hold: an older snapshot from
-                // before the folder existed. Say so rather than show an error.
-                folderMissing = error.localizedDescription.contains("not found") || error.localizedDescription.contains("no such")
-                browseError = folderMissing ? nil : error.localizedDescription
+                folderMissing = false
+                browseError = error.localizedDescription
             }
         }
     }
