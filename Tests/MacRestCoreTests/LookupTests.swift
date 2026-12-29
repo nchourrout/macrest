@@ -43,6 +43,9 @@ let times: [String: Date] = ["aa": Date(timeIntervalSince1970: 100), "bb": Date(
         #expect(FileSearch.parse("command: \"restic find [x]\"\n[]\n", snapshotTimes: [:]).items.isEmpty)
         #expect(!FileSearch.parse("command: \"restic find [x]\"\n[]\n", snapshotTimes: [:]).truncated)
         #expect(FileSearch.parse("", snapshotTimes: [:]).truncated)
+        #expect(!FileSearch.parse("", snapshotTimes: [:]).tooMany)
+        // Cut inside the first backup's matches: too many, not none.
+        #expect(FileSearch.parse("command: x\n[{\"matches\":[{\"path\":\"/a\"},", snapshotTimes: [:]).tooMany)
     }
 
     @Test func commandQuotesThePattern() {
@@ -105,7 +108,8 @@ let times: [String: Date] = ["aa": Date(timeIntervalSince1970: 100), "bb": Date(
         #expect(kit.credentials[1].value == "s3cret=x")
         let text = kit.text(printed: now)
         #expect(text.contains("Password         hunter2"))
-        #expect(text.contains("restic -r b2:bucket:mac snapshots"))
+        #expect(text.contains("restic -r 'b2:bucket:mac' snapshots"))
+        #expect(text.contains("B2_ACCOUNT_ID (Key ID), B2_ACCOUNT_KEY (Application key)"))
         #expect(text.contains("ssh key"))
         #expect(RecoveryKit.make(config: c, repoID: "nas") == nil)
         // A rotated key makes a different kit to keep.
@@ -113,6 +117,14 @@ let times: [String: Date] = ["aa": Date(timeIntervalSince1970: 100), "bb": Date(
         rotated.credentials[1].value = "n3w"
         #expect(rotated.fingerprint != kit.fingerprint)
         #expect(kit.fingerprint == (try #require(RecoveryKit.make(config: c, repoID: "b2"))).fingerprint)
+    }
+
+    @Test func resticStepKeepsTheServerPort() throws {
+        var form = StorageForm(kind: .sftp)
+        form.port = "2222"
+        let kit = RecoveryKit(machine: "m", storage: "sftp:nas:/my backups", password: "p", credentials: [], options: form.flags)
+        #expect(kit.steps.last?.contains("restic -r 'sftp:nas:/my backups' -o sftp.args='-p 2222' snapshots") == true)
+        #expect(kit.steps.last?.contains("environment") == false)
     }
 
     @Test func plainRepoHasNoCredentialRows() throws {

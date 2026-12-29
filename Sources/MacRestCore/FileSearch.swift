@@ -27,6 +27,9 @@ public struct FileSearchResult: Sendable, Equatable {
     /// Backrest keeps the first 2 MB of a command's output: past that, the
     /// matches read so far are all there is.
     public var truncated: Bool
+    /// The cut fell inside the first backup's matches, so none could be
+    /// read: too many, not none.
+    public var tooMany = false
 }
 
 /// Search by name across backups: restic `find`, run by Backrest's
@@ -84,7 +87,7 @@ public enum FileSearch {
     /// JSON array of `{snapshot, matches}`, possibly cut off at the size
     /// limit. Complete entries before a cut are kept.
     public static func parse(_ log: String, snapshotTimes: [String: Date]) -> FileSearchResult {
-        let (objects, complete) = arrayObjects(log)
+        let (objects, started, complete) = arrayObjects(log)
         struct Hit: Decodable {
             var snapshot: String
             var matches: [Match]?
@@ -130,13 +133,13 @@ public enum FileSearch {
             if $0.lastSeen != $1.lastSeen { return $0.lastSeen > $1.lastSeen }
             return $0.path.localizedStandardCompare($1.path) == .orderedAscending
         }
-        return FileSearchResult(items: items, truncated: !complete)
+        return FileSearchResult(items: items, truncated: !complete, tooMany: !complete && started && objects.isEmpty)
     }
 
     /// The top-level objects of the first JSON array in `text`, as strings,
-    /// and whether the array was closed. A scanner rather than a decoder, so
+    /// whether there was an array, and whether it was closed. A scanner rather than a decoder, so
     /// an array cut off mid-object still yields the objects before the cut.
-    static func arrayObjects(_ text: String) -> ([String], Bool) {
+    static func arrayObjects(_ text: String) -> (objects: [String], started: Bool, complete: Bool) {
         let chars = Array(text.utf8)
         // The array starts a line: Backrest's command line comes first, and
         // its arguments may contain a bracket.
@@ -147,7 +150,7 @@ public enum FileSearch {
             lineStart = chars[i] == UInt8(ascii: "\n")
             i += 1
         }
-        guard i < chars.count else { return ([], false) }
+        guard i < chars.count else { return ([], false, false) }
         var objects: [String] = []
         var depth = 0
         var inString = false
@@ -168,13 +171,13 @@ public enum FileSearch {
                     if depth == 1 && c == UInt8(ascii: "}") {
                         objects.append(String(decoding: chars[objectStart...i], as: UTF8.self))
                     }
-                    if depth == 0 { return (objects, true) }
+                    if depth == 0 { return (objects, true, true) }
                 default: break
                 }
             }
             i += 1
         }
-        return (objects, false)
+        return (objects, true, false)
     }
 }
 

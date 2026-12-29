@@ -306,7 +306,10 @@ struct SearchResults: View {
                 Button("Try Again") { model.search(query) }
             }
         } else if let result = model.searchResult {
-            if result.items.isEmpty {
+            if result.tooMany {
+                ContentUnavailableView("Too many matches", systemImage: "magnifyingglass",
+                                       description: Text("Type more of the name to search for."))
+            } else if result.items.isEmpty {
                 ContentUnavailableView("Nothing named \u{201C}\(query)\u{201D}", systemImage: "magnifyingglass",
                                        description: Text("No file or folder with that in its name in \(model.searchScopeText ?? "the backups searched")."))
             } else {

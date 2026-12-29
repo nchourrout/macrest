@@ -94,10 +94,15 @@ struct SetupView: View {
             }
 
             SwiftUI.Section {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Left out of the backups")
+                    Text("The Photos library, iCloud Drive and other cloud folders, and what sandboxed apps such as Notes keep in their own containers. Caches, virtual machines and build output too. To include one, remove its pattern in the Folders pane.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 if !instanceIsSet {
                     TextField("Name of this Mac", text: $instance)
                 }
-                LabeledContent("Back up") { Text("Your home folder, without caches, VMs and build output") }
+                LabeledContent("Back up") { Text("Your home folder") }
                 Picker("How often", selection: $everyHours) {
                     Text("Every hour").tag(1)
                     Text("Every 2 hours").tag(2)

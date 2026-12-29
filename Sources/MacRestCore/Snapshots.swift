@@ -56,10 +56,13 @@ public enum Snapshots {
     }
 
     /// A folder's children: folders first, then by name. restic lists the
-    /// folder itself as the first entry, which is dropped.
-    public static func decodeEntries(_ data: Data, folder: String) throws -> [SnapshotEntry] {
+    /// folder itself as the first entry, which is dropped. nil when the
+    /// backup does not hold the folder: Backrest then answers with no entry at
+    /// all and no error, where an empty folder still lists itself.
+    public static func decodeEntries(_ data: Data, folder: String) throws -> [SnapshotEntry]? {
         struct List: Decodable { var entries: [SnapshotEntry]? }
         let entries = try JSONDecoder().decode(List.self, from: data).entries ?? []
+        if entries.isEmpty { return nil }
         return entries.filter { $0.path != folder }.sorted {
             if $0.isDirectory != $1.isDirectory { return $0.isDirectory }
             return $0.name.localizedStandardCompare($1.name) == .orderedAscending

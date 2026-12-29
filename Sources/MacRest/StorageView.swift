@@ -5,7 +5,7 @@ import SwiftUI
 extension MaintenanceRow {
     /// A row for one kind of run, its title and symbol the kind's own.
     @MainActor init(_ kind: BackrestOperation.Kind, model: AppModel, note: String, @ViewBuilder action: () -> Action) {
-        self.init(title: kind.title, symbol: kind.symbol, last: Activity.lastFinished(kind, in: model.flows),
+        self.init(title: kind.title, symbol: kind.symbol, last: model.lastFinished(kind),
                   next: kind == .forget ? nil : Activity.next(kind, in: model.scheduled), note: note,
                   unlockedAt: model.unlockedAt, busy: model.isBusy(kind), action: action)
     }

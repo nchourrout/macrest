@@ -119,7 +119,8 @@ extension BackrestClient {
         try Snapshots.decode(try await call("ListSnapshots", JSONValue.object(["repoId": .string(repo), "planId": .string(plan)]), timeout: 180))
     }
 
-    static func files(repo: String, snapshot: String, path: String) async throws -> [SnapshotEntry] {
+    /// nil when the backup does not hold the folder.
+    static func files(repo: String, snapshot: String, path: String) async throws -> [SnapshotEntry]? {
         let body = JSONValue.object(["repoId": .string(repo), "snapshotId": .string(snapshot), "path": .string(path)])
         return try Snapshots.decodeEntries(try await call("ListSnapshotFiles", body, timeout: 180), folder: path)
     }

@@ -63,9 +63,10 @@ public struct Overview: Sendable, Equatable {
     }
 
     /// `unlockedAt`: maintenance failures from before the last unlock no
-    /// longer count; the lock they hit is gone.
+    /// longer count; the lock they hit is gone. `history`: runs the log no
+    /// longer holds, for the chart and for maintenance (see `RunHistory`).
     public static func make(flows: [ActivityFlow], scheduled: [BackrestOperation], now: Date,
-                            unlockedAt: Date? = nil, calendar: Calendar = .current) -> Overview {
+                            unlockedAt: Date? = nil, history: RunHistory? = nil, calendar: Calendar = .current) -> Overview {
         let backups = flows.map(\.primary).filter { $0.kind == .backup }.sorted { $0.id > $1.id }
         let finished = backups.filter { !$0.outcome.isUnderway }
         let reached = finished.filter { !$0.storageUnreachable }
@@ -77,7 +78,11 @@ public struct Overview: Sendable, Equatable {
             calendar.date(byAdding: .day, value: -back, to: today).map { Day(start: $0) }
         }
         var causes = Array(repeating: [String](), count: days.count)
-        for run in finished {
+        // A run both in the log and remembered counts once.
+        struct Key: Hashable { var id: Int64, start: Date }
+        let logged = Set(finished.map { Key(id: $0.id, start: $0.start) })
+        let trimmed = (history?.backupRuns ?? []).filter { !logged.contains(Key(id: $0.id, start: $0.start)) }
+        for run in finished + trimmed {
             guard let i = days.lastIndex(where: { $0.start <= run.start }), run.start >= days[0].start else { continue }
             if let problem = run.problem { causes[i].append(problem) }
             if run.storageUnreachable {
@@ -107,7 +112,7 @@ public struct Overview: Sendable, Equatable {
             // An offline run is a missed one, as for backups: judged on the
             // last run that reached the storage, so it neither fails nor
             // hides an earlier real failure.
-            guard let last = Activity.lastFinished(kind, in: flows, reachingStorage: true),
+            guard let last = Activity.lastFinished(kind, in: flows, reachingStorage: true) ?? history?.lastFinished(kind),
                   last.outcome.severity == .error else { return nil }
             // An unlock clears only what the lock caused: a check that found
             // damage still counts.

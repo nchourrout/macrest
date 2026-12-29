@@ -216,7 +216,13 @@ final class EngineService {
         }
         try EngineAgent.plistData(paths).write(to: URL(fileURLWithPath: agentPlist), options: .atomic)
         // Reload so a changed binary path or environment takes effect.
-        if await isLoaded(EngineAgent.label) { await Self.run("/bin/launchctl", ["bootout", "gui/\(uid)/\(EngineAgent.label)"]) }
+        // bootout returns before the engine has exited, and a bootstrap until
+        // then fails with "Input/output error", leaving nothing running.
+        if await isLoaded(EngineAgent.label) {
+            await Self.run("/bin/launchctl", ["bootout", "gui/\(uid)/\(EngineAgent.label)"])
+            // launchd kills a service that takes over 20 s to exit.
+            for _ in 0..<150 where await isLoaded(EngineAgent.label) { try? await Task.sleep(for: .milliseconds(200)) }
+        }
         guard await Self.run("/bin/launchctl", ["bootstrap", "gui/\(uid)", agentPlist]) == 0 else {
             throw Failure("macOS would not start the backup engine. Check that MacRest is allowed in System Settings > General > Login Items.")
         }
@@ -236,6 +242,15 @@ final class EngineService {
         let up = await waitFor(answering: true)
         state = up ? .running : .failed("The backup engine did not start. Its log is at \(paths.log).")
         return up
+    }
+
+    /// The engine just answered a request. One that took longer to start
+    /// than `waitFor` allows was marked failed: it runs after all. Ours only,
+    /// since a takeover fails because another Backrest answers.
+    func answered() async {
+        guard case .failed = state, !Links.usesExternalBackrest, await isLoaded(EngineAgent.label),
+              case .failed = state else { return }
+        state = .running
     }
 
     // MARK: Probes
