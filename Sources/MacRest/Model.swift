@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import MacRestCore
 import Observation
+import os
 
 /// The panes of the main window. Lives on the model so the menu bar panel can
 /// open the window on a given one (Restore… opens Browse).
@@ -189,9 +190,11 @@ final class AppModel {
             sent.settle(ops, now: now)
             if loadError != nil, config != nil { loadError = nil }
             await EngineService.shared.answered()
+            await requireLogin()
         } catch {
             loadError = error.localizedDescription
             overview = nil
+            if error is LoginRefused { EngineService.shared.refused() }
         }
         return true
     }
@@ -286,6 +289,36 @@ final class AppModel {
         }
     }
 
+    // MARK: Login
+
+    /// Tried once per launch: a refusal would only repeat at every poll.
+    @ObservationIgnored private var loginTried = false
+    @ObservationIgnored private var settingUp = false
+
+    /// Turns Backrest's login on for the engine MacRest runs (see
+    /// `EngineLogin`), once, while nothing runs and nothing else is writing
+    /// the config. One started elsewhere is its owner's to configure.
+    private func requireLogin() async {
+        guard !loginTried, let config, EngineLogin.isOpen(config), EngineService.shared.state == .running,
+              !Links.usesExternalBackrest, !runningAnything, !starting, !saving, !unlocking, !settingUp else { return }
+        loginTried = true
+        saving = true
+        defer { saving = false }
+        let base = savedSettings
+        do {
+            let login = LoginStore.current ?? EngineLogin()
+            let hash = try await BackrestClient.hashPassword(login.password)
+            // Kept before it is needed: Backrest ignores it until the save.
+            try LoginStore.save(login)
+            let fresh = try await BackrestClient.getConfig()
+            adopt(try await BackrestClient.setConfig(EngineLogin.enabled(fresh, hash: hash)), rebasingOn: base)
+        } catch {
+            // Backups are not affected: it stays open until the next launch.
+            Logger(subsystem: "com.nchourrout.macrest", category: "engine")
+                .error("turning the login on failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
     // MARK: Setup
 
     struct SetupRequest {
@@ -319,6 +352,8 @@ final class AppModel {
     /// first backup. Each step re-reads the config, since Backrest bumps its
     /// modno on every write.
     func setUp(_ r: SetupRequest) async throws {
+        settingUp = true
+        defer { settingUp = false }
         var config = try await ensureInstance(r.instance)
         let repoID = "main", planID = "home"
         config = try await BackrestClient.addRepo(SetupDefaults.repo(id: repoID, uri: r.uri, password: r.password,
