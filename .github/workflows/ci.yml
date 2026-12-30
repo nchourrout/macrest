@@ -47,6 +47,17 @@ jobs:
       - name: Test
         run: swift test || swift test
 
+      # The app's own code against launchd and the real Backrest: install,
+      # login, first backup, restart, and recovery from a lost login. If one
+      # of these broke, an update could leave a Mac without backups.
+      - name: Check the engine
+        timeout-minutes: 6
+        run: .build/debug/MacRest --check-engine
+
+      - name: Engine log
+        if: failure()
+        run: tail -n 100 ~/Library/Logs/MacRest/backrest.log || true
+
       - name: Build the app bundle
         run: ./build-app.sh "$RUNNER_TEMP/MacRest.app"
 
