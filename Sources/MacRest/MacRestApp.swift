@@ -54,6 +54,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
+        #if DEBUG
+        if args.contains("--check-engine") {
+            NSApp.setActivationPolicy(.accessory)
+            Task { @MainActor in exit(await EngineCheck.run()) }
+            return
+        }
+        #endif
         if let i = args.firstIndex(of: "--window"), i + 1 < args.count, let pane = Pane(rawValue: args[i + 1].capitalized) {
             AppModel.shared.pane = pane
         }

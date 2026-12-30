@@ -48,18 +48,12 @@ public enum EngineAgent {
         public var config: String
         public var data: String
         public var log: String
-        /// The restic Backrest downloads into its data folder. Named
-        /// explicitly: left to search PATH, Backrest takes any restic of the
-        /// right version it finds there (Homebrew's). Full Disk Access goes on
-        /// `binary`, which launchd starts; restic inherits it.
-        public var restic: String
 
         public init(home: String, support: String) {
             binary = support + "/backrest-\(BackrestRelease.version)/backrest"
             config = home + "/.config/backrest/config.json"
             data = home + "/.local/share/backrest"
             log = home + "/Library/Logs/MacRest/backrest.log"
-            restic = home + "/.local/share/backrest/restic"
         }
     }
 
@@ -72,9 +66,11 @@ public enum EngineAgent {
                 "BACKREST_DATA": paths.data,
                 // Loopback only: the API has no auth, and it hands out the repo password.
                 "BACKREST_PORT": "127.0.0.1:9898",
-                "BACKREST_RESTIC_COMMAND": paths.restic,
                 // System tools only (ssh is /usr/bin/ssh). No /opt/homebrew/bin:
-                // see `restic` above.
+                // Backrest takes any restic of the right version it finds on
+                // PATH, and otherwise keeps its own in the data folder. Never
+                // BACKREST_RESTIC_COMMAND: with it Backrest exits when that
+                // file is missing, so a new Mac never got an engine.
                 "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
             ],
             "RunAtLoad": true,
