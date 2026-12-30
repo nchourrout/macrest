@@ -37,10 +37,16 @@ struct ScheduleView: View {
                             plan.wrappedValue.retention = .buckets(.timeMachine)
                         }
                         .controlSize(.small)
-                        .help(TimeBuckets.timeMachineText)
+                        .help("Sets how long backups are kept, as Time Machine does. " + TimeBuckets.timeMachineText + ". Nothing changes until you save.")
                     }
                 } footer: {
-                    Text(plan.wrappedValue.retention.summary + ". Older backups are removed after each backup; their space is recovered on the space recovery schedule in the Storage pane.")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(plan.wrappedValue.retention.summary + ". Older backups are removed after each backup; their space is recovered on the space recovery schedule in the Storage pane.")
+                        // Also in the button's tooltip, which is easy to miss.
+                        if plan.wrappedValue.retention != .buckets(.timeMachine) {
+                            Text("Time Machine style: " + TimeBuckets.timeMachineText.lowercased() + ".")
+                        }
+                    }
                 }
             }
             .formStyle(.grouped)
